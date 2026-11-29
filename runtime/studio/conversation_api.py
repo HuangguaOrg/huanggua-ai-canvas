@@ -359,6 +359,92 @@ def _drop_superseded_cutoff_assistant(normalized: list[dict]) -> None:
         normalized.pop()
 
 
+def agent_failure_message(failure: object, secrets: tuple[str, ...] = ()) -> str:
+    """Render the engine's failure.summary contract, never its raw diagnostics."""
+    failure = failure if isinstance(failure, dict) else {}
+    summary = failure.get('summary')
+    summary = summary if isinstance(summary, dict) else {}
+    messages = (summary.get('message'), failure.get('user_message'), failure.get('message'))
+    generic = {'本轮执行中断，请重试或检查模型连接。', '本轮执行失败，请检查模型配置或重试。'}
+    message = next((value.strip() for value in messages if isinstance(value, str) and value.strip()
+                    and value.strip().removeprefix('Agent ') not in generic), '')
+    codes = [summary.get('key'), summary.get('type'), failure.get('code')]
+    status = summary.get('status', failure.get('status'))
+
+    # SDK errors may wrap the provider's JSON body in "API Error: <status> ...".
+    # Only read the error envelope; raw requests, stderr and tracebacks stay private.
+    start = message.find('{')
+    if start >= 0:
+        try:
+            payload, _ = json.JSONDecoder().raw_decode(message[start:])
+            error = payload.get('error') if isinstance(payload, dict) else None
+            if isinstance(error, dict):
+                codes.extend((error.get('code'), error.get('type')))
+                detail = error.get('message')
+                if isinstance(detail, str) and detail.strip():
+                    message = detail.strip()
+        except (ValueError, RecursionError):
+            pass
+    codes = [code.lower() for code in codes if isinstance(code, str)]
+    limits = {
+        'error_max_turns': '本轮执行已达到轮次上限。',
+        'error_max_budget_usd': '本轮执行已达到费用上限。',
+    }
+    for code in codes:
+        if code in limits:
+            return limits[code]
+    quota_codes = {
+        'billing_error', 'insufficient_quota', 'insufficient_user_quota',
+        'insufficient_token_quota', 'insufficient_balance', 'credit_balance_too_low',
+    }
+    if quota_codes.intersection(codes) or status == 402 or re.search(
+        r'额度不足|余额不足|额度已(?:用尽|耗尽)|余额已(?:用尽|耗尽)|'
+        r'insufficient[ _](?:(?:user|token)[ _])?(?:quota|balance|credits?|funds)|'
+        r'credit balance.{0,40}too low|(?:exceeded|exhausted).{0,30}(?:current )?quota|'
+        r'quota.{0,30}(?:exceeded|exhausted)', message, re.IGNORECASE,
+    ):
+        return '账号额度不足'
+
+    reasons = {
+        'authentication_failed': '模型服务认证失败，请检查账号或 API Key。',
+        'authentication_error': '模型服务认证失败，请检查账号或 API Key。',
+        'invalid_api_key': '模型服务认证失败，请检查账号或 API Key。',
+        'rate_limit': '请求过于频繁，请稍后重试。',
+        'rate_limit_error': '请求过于频繁，请稍后重试。',
+        'cli_not_found': '本地 Agent 运行组件缺失，请重新安装客户端。',
+        'cli_connection_failed': '本地 Agent 连接失败，请重启客户端。',
+        'process_failed': '本地 Agent 进程异常退出，请重启客户端。',
+        'startup_timeout': '本地 Agent 启动超时，请重启客户端。',
+        'subprocess_unsupported': '当前运行环境无法启动本地 Agent。',
+    }
+    for code in codes:
+        if code in reasons:
+            return reasons[code]
+    if message:
+        # Redact before truncating so a credential crossing the display limit
+        # cannot leave a visible prefix. Do not expose diagnostic URLs or paths.
+        message = _redact_text(message, secrets)
+        message = re.sub(r'sk-[A-Za-z0-9._-]+', '[REDACTED]', message)
+        message = re.sub(r'(?i)\b(Bearer|Basic)\s+\S+', r'\1 [REDACTED]', message)
+        message = re.sub(r'(?i)\b(api[_-]?key|token|password|secret)[\"\']?\s*[=:]\s*[\"\']?[^\s,;\"\']+', r'\1=[REDACTED]', message)
+        message = re.sub(r'https?://[^\s\"\'<>]+|(?:[A-Za-z]:[\\/]|\\\\|/)[^\s\"\'<>]+', '[地址已隐藏]', message)
+        if 'Traceback (most recent call last)' not in message:
+            return message[:500]
+    if status == 401:
+        return reasons['authentication_failed']
+    if status == 403:
+        return '当前账号无权使用此模型。'
+    if status == 429:
+        return reasons['rate_limit']
+    if status in (408, 504):
+        return '模型服务响应超时，请稍后重试。'
+    if 'server_error' in codes or isinstance(status, int) and not isinstance(status, bool) and status >= 500:
+        return '模型服务暂时不可用，请稍后重试。'
+    if 'invalid_request' in codes:
+        return '模型请求参数无效，请检查模型设置。'
+    return '本轮执行失败，请重试。'
+
+
 def normalize_session_entries(raw_entries: list[dict], secrets: tuple[str, ...] = ()) -> list[dict]:
     normalized: list[dict] = []
     total = len(raw_entries)
@@ -373,13 +459,12 @@ def normalize_session_entries(raw_entries: list[dict], secrets: tuple[str, ...] 
 
         if entry_type == 'system':
             if subtype == 'agent_turn_failure':
-                failure = entry.get('failure') if isinstance(entry.get('failure'), dict) else {}
-                msg = str(failure.get('user_message') or failure.get('message') or 'Agent 本轮执行中断，请重试或检查模型连接。').strip()
+                msg = agent_failure_message(entry.get('failure'), secrets)
                 normalized.append({
                     'uuid': entry.get('uuid'),
                     'type': 'assistant',
                     'subtype': 'error',
-                    'content': [{'type': 'text', 'text': _redact_text(msg[:500], secrets), 'is_error': True}],
+                    'content': [{'type': 'text', 'text': msg, 'is_error': True}],
                 })
             continue
 
@@ -447,7 +532,7 @@ def normalize_session_entries(raw_entries: list[dict], secrets: tuple[str, ...] 
                 if url:
                     blocks.append({'type': 'image', 'url': url})
             elif btype == 'agent_failure':
-                blocks.append({'type': 'text', 'text': 'Agent 本轮执行失败，请检查模型配置或重试。', 'is_error': True})
+                blocks.append({'type': 'text', 'text': agent_failure_message(block.get('failure', block), secrets), 'is_error': True})
 
         if not blocks:
             continue
