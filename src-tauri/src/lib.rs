@@ -1992,6 +1992,7 @@ pub fn run() {
             file_transfer::copy_asset_file_to_folder,
             file_transfer::finish_asset_file_move,
             file_transfer::download_file_streamed,
+            app_update::check_legacy_app_release,
             app_update::download_app_update,
             file_transfer::cancel_file_transfer,
             project_asset_storage::project_asset_storage_snapshot,

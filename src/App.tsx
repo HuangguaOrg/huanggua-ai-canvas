@@ -28,9 +28,9 @@ import { useTooltipAutoPlacement } from './hooks/useTooltipAutoPlacement';
 import { parseAspectRatio, useMainWindowSize } from './hooks/useMainWindowSize';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore, type AppState } from './store/useAppStore';
-import { checkForUpdate, downloadAndInstallUpdate, isAppUpdateRunning, type UpdateInfo } from './services/updateService';
+import { isAppUpdateRunning } from './services/updateService';
 import { DOWNLOAD_MASCOT_EVENT } from './components/shared/ModelDownloadDialog';
-import UpdateBubble from './components/shared/mascot/UpdateBubble';
+import AppUpdatePrompt from './components/AppUpdatePrompt';
 import HiddenFilmSet from './components/shared/mascot/HiddenFilmSet';
 import { openDetachedChatWindow } from './services/chat/chatWindowLifecycle';
 import LazyLoadBoundary, { LazyLoadFallback } from './components/shared/LazyLoadBoundary';
@@ -175,13 +175,8 @@ export default function App() {
   // 下载弹窗出现时，右下角吉祥物缩小消失
   const [mascotShrink, setMascotShrink] = useState(false);
 
-  // 更新检测
-  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
-  const [updateBubbleVisible, setUpdateBubbleVisible] = useState(false);
   const updating = useAppStore((state) => isAppUpdateRunning(state.appUpdateProgress));
   const appUpdateMessage = useAppStore((state) => state.appUpdateProgress?.message);
-  const appUpdateVersion = useAppStore((state) => state.appUpdateProgress?.version);
-  const availableUpdateInfo = updateInfo ?? (appUpdateVersion ? { version: appUpdateVersion } : null);
   const configHydrated = useAppStore((state) => state.configHydrated);
   const projectLoadStatus = useAppStore((state) => state.projectLoadStatus);
   const currentProjectId = useAppStore((state) => state.currentProjectId);
@@ -223,25 +218,6 @@ export default function App() {
   }, [onboardingOpen, canvasGuideOpen, canvasVisible, showProjectSplash, projectLoadStatus,
     freeDistributionNoticeOpen, canvasGuideBlocked]);
   const mcpAutoStart = useAppStore((state) => state.config.mcpAutoStart === true);
-
-  // 开屏动画结束后后台静默检查更新
-  useEffect(() => {
-    if (!splashDone || !isTauri || !configHydrated) return;
-    const run = async () => {
-      const result = await checkForUpdate();
-      if (result.available) {
-        const store = useAppStore.getState();
-        // 强制显示吉祥物
-        if (!store.config.mascotVisible) {
-          store.updateConfig({ mascotVisible: true });
-          store.saveConfig();
-        }
-        setUpdateInfo({ version: result.version, body: result.body, date: result.date });
-        setUpdateBubbleVisible(true);
-      }
-    };
-    run();
-  }, [configHydrated, splashDone]);
 
   // 监听下载事件 → 控制吉祥物缩小动画
   useEffect(() => {
@@ -475,13 +451,6 @@ export default function App() {
     };
   }, [configHydrated, mcpAutoStart]);
 
-  // ── 更新相关操作 ──
-  const handleUpdateNow = async () => {
-    await downloadAndInstallUpdate(useAppStore.getState().setAppUpdateProgress);
-  };
-  const handleDismissUpdate = () => {
-    setUpdateBubbleVisible(false);
-  };
   const handleMascotActivate = async (forceDetached = false) => {
     const store = useAppStore.getState();
     // 独立窗口模式是用户选择的显示偏好；窗口关闭后再次点击应重新打开独立窗口。
@@ -827,16 +796,8 @@ export default function App() {
         </LazyLoadBoundary>
       )}
 
-      {/* 更新聊天气泡 — 悬停在吉祥物左上方 */}
-      {availableUpdateInfo && (
-        <UpdateBubble
-          info={availableUpdateInfo}
-          visible={updateBubbleVisible || updating}
-          onUpdate={() => { handleUpdateNow(); }}
-          onDismiss={handleDismissUpdate}
-          updating={updating}
-        />
-      )}
+      <AppUpdatePrompt enabled={isTauri && !import.meta.env.DEV && splashDone && configHydrated}
+        ready={!showProjectSplash && !freeDistributionNoticeOpen && !(canvasVisible && (canvasGuideOpen || onboardingTipsOpen))} />
 
       <Suspense fallback={null}>
         <DirectorDeskRuntimeManager />

@@ -22,6 +22,7 @@ export default function AboutDialog({ isOpen, onClose }: { isOpen: boolean; onCl
   const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'no-update' | 'available' | 'updating' | 'error'>('idle');
   const [updateMsg, setUpdateMsg] = useState('');
   const [updateVersion, setUpdateVersion] = useState('');
+  const [legacyInstaller, setLegacyInstaller] = useState(false);
   const appUpdateProgress = useAppStore((state) => state.appUpdateProgress);
   const updating = isAppUpdateRunning(appUpdateProgress);
 
@@ -36,6 +37,7 @@ export default function AboutDialog({ isOpen, onClose }: { isOpen: boolean; onCl
       if (result.available) {
         setUpdateStatus('available');
         setUpdateVersion(result.version);
+        setLegacyInstaller(!!result.legacyInstaller);
         setUpdateMsg(t('发现新版本 v{version}', { version: result.version }));
       } else {
         setUpdateStatus('no-update');
@@ -50,8 +52,13 @@ export default function AboutDialog({ isOpen, onClose }: { isOpen: boolean; onCl
   const handleDownloadUpdate = async () => {
     setUpdateStatus('updating');
     setUpdateMsg(t('正在下载更新...'));
-    const ok = await downloadAndInstallUpdate(useAppStore.getState().setAppUpdateProgress);
+    const ok = await downloadAndInstallUpdate(useAppStore.getState().setAppUpdateProgress, updateVersion);
     const progress = useAppStore.getState().appUpdateProgress;
+    if (progress?.phase === 'version-changed' && progress.version) {
+      setUpdateVersion(progress.version);
+      setUpdateStatus('available');
+      return;
+    }
     setUpdateStatus(ok || progress?.phase === 'no-update' ? 'no-update' : 'error');
     setUpdateMsg(t(progress?.message ?? '下载失败，请稍后重试'));
   };
@@ -123,7 +130,7 @@ export default function AboutDialog({ isOpen, onClose }: { isOpen: boolean; onCl
               ) : updateStatus === 'no-update' && updateMsg ? (
                 updateMsg
               ) : updateStatus === 'available' ? (
-                t('发现 v{version}，点击更新', { version: updateVersion })
+                legacyInstaller ? t('下载 Windows 兼容版 v{version}', { version: updateVersion }) : t('发现 v{version}，点击更新', { version: updateVersion })
               ) : updateStatus === 'error' ? (
                 t('重新检查更新')
               ) : (

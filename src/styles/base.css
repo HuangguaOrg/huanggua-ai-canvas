@@ -687,37 +687,6 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--toast-accent) 20%, transparent);
 }
 
-/* Update bubble: compact by default, fully readable on hover or keyboard focus. */
-.update-bubble {
-  width: min(280px, calc(100vw - 32px));
-  transition: width var(--transition-smooth);
-}
-
-.update-bubble:hover,
-.update-bubble:focus-within {
-  width: min(360px, calc(100vw - 32px));
-}
-
-.update-bubble__body {
-  display: -webkit-box;
-  max-height: 4.5em;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-}
-
-.update-bubble:hover .update-bubble__body,
-.update-bubble:focus-within .update-bubble__body {
-  display: block;
-  max-height: clamp(96px, calc(100vh - 360px), 320px);
-  padding-right: 4px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  -webkit-line-clamp: unset;
-}
-
 /* ==========================================================================
    AI Canvas - Base & Reset / 基础重置
    ========================================================================== */
