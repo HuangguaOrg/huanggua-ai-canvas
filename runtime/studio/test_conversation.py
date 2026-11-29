@@ -145,6 +145,84 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
 
 
 
+class FailurePresentationTest(unittest.TestCase):
+    def display(self, failure, *, secrets=(), legacy=False):
+        entry = {'uuid': 'failure-1', 'type': 'system', 'subtype': 'agent_turn_failure', 'failure': failure}
+        if legacy:
+            entry = {'uuid': 'failure-1', 'type': 'assistant', 'content': [{'type': 'agent_failure', 'failure': failure}]}
+        result = normalize_session_entries([entry], secrets)
+        self.assertEqual(result[0]['uuid'], 'failure-1')
+        self.assertTrue(result[0]['content'][0]['is_error'])
+        return result[0]['content'][0]['text']
+
+    def test_actual_summary_contract_overrides_generic_outer_message(self):
+        failure = {'summary': {'key': 'billing_error', 'status': 402},
+                   'user_message': '本轮执行中断，请重试或检查模型连接。'}
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                self.assertEqual(self.display(failure, legacy=legacy), '账号额度不足')
+        failure['summary'] = {'key': 'server_error', 'status': 503}
+        self.assertEqual(self.display(failure), '模型服务暂时不可用，请稍后重试。')
+
+    def test_quota_detail_takes_priority_over_http_rate_limit_or_permission(self):
+        cases = [
+            {'key': 'invalid_request', 'status': 403, 'message': '预扣费失败，用户额度不足'},
+            {'key': 'rate_limit', 'status': 429, 'message': 'You exceeded your current quota'},
+            {'key': 'turn_failed', 'message': 'Your credit balance is too low to access the API'},
+            {'key': 'invalid_request', 'status': 403,
+             'message': 'API Error: 403 {"error":{"code":"insufficient_user_quota","message":"rejected"}}'},
+            {'key': 'turn_failed', 'message': '账号余额不足'},
+        ]
+        for summary in cases:
+            with self.subTest(summary=summary):
+                self.assertEqual(self.display({'summary': summary}), '账号额度不足')
+
+    def test_failures_have_distinct_reasons_without_treating_all_limits_as_quota(self):
+        cases = [
+            ({'key': 'authentication_failed'}, '模型服务认证失败，请检查账号或 API Key。'),
+            ({'key': 'rate_limit', 'status': 429, 'message': 'Too many requests'}, '请求过于频繁，请稍后重试。'),
+            ({'key': 'server_error', 'status': 503}, '模型服务暂时不可用，请稍后重试。'),
+            ({'key': 'invalid_request'}, '模型请求参数无效，请检查模型设置。'),
+            ({'key': 'error_max_turns'}, '本轮执行已达到轮次上限。'),
+            ({'key': 'error_max_budget_usd', 'message': 'quota exceeded'}, '本轮执行已达到费用上限。'),
+            ({'key': 'cli_not_found'}, '本地 Agent 运行组件缺失，请重新安装客户端。'),
+            ({'status': 403}, '当前账号无权使用此模型。'),
+            ({'status': 504}, '模型服务响应超时，请稍后重试。'),
+        ]
+        for summary, expected in cases:
+            with self.subTest(summary=summary):
+                self.assertEqual(self.display({'summary': summary}), expected)
+
+    def test_unmapped_reason_and_legacy_fields_remain_visible(self):
+        message = '所选模型不支持参考图片，请更换模型。'
+        self.assertEqual(self.display({'summary': {'key': 'invalid_request', 'message': message}}), message)
+        self.assertEqual(self.display({'message': message}), message)
+        self.assertEqual(self.display({'user_message': message}, legacy=True), message)
+        wrapped = 'API Error: 400 {"error":{"message":"输入内容超过模型上下文长度"}}'
+        self.assertEqual(self.display({'summary': {'message': wrapped}}), '输入内容超过模型上下文长度')
+
+    def test_diagnostics_and_credentials_are_not_exposed(self):
+        failure = {'summary': {'message': '请求失败 fixture-secret sk-other-secret Bearer bearer-secret '
+                              '"api_key": "json-secret" https://service.invalid/?token=url-secret '
+                              'C:\\private\\workspace /home/private/project \\\\private-host\\share Basic basic-secret'},
+                   'raw': {'exception': {'traceback': 'private-stack'}, 'sdk_stderr': 'private-stderr'}}
+        message = self.display(failure, secrets=('fixture-secret',))
+        for private in ('fixture-secret', 'sk-other-secret', 'bearer-secret', 'json-secret', 'url-secret',
+                        'service.invalid', 'workspace', '/home/private', 'private-host', 'basic-secret', 'private-stack', 'private-stderr'):
+            self.assertNotIn(private, message)
+        self.assertIn('请求失败', message)
+        message = self.display({'summary': {'message': 'x' * 490 + 'fixture-secret-value'}}, secrets=('fixture-secret-value',))
+        self.assertNotIn('fixture', message)
+        self.assertLessEqual(len(message), 500)
+
+    def test_missing_or_malformed_summary_uses_neutral_fallback(self):
+        for failure in (None, [], {'summary': []}, {'summary': {'key': [], 'message': {}}},
+                        {'raw': {'assistant_message': {'content': 'private input'}}},
+                        {'summary': {'message': 'Traceback (most recent call last): private-stack'}}):
+            with self.subTest(failure=failure):
+                self.assertEqual(self.display(failure), '本轮执行失败，请重试。')
+
+
 class AttachmentPersistenceTest(unittest.TestCase):
     def test_unavailable_project_never_reports_success_or_creates_preview(self):
         with tempfile.TemporaryDirectory() as folder:
