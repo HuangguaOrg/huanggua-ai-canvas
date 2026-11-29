@@ -6,10 +6,12 @@ import * as repository from '../../src/services/studioDraftRepository';
 import type { AppState } from '../../src/store/useAppStore';
 import { studioWorkspace } from '../../src/services/studioWorkspaceService';
 vi.mock('../../src/services/studioWorkspaceService', () => ({ studioWorkspace: vi.fn() }));
-type TestState = StudioSlice & Pick<AppState, 'studioExecutions' | 'studioSubmitting' | 'studioHistoryLimits'>;
-const makeStore = () => create<TestState>()((...args) => ({
+type Catalog = Pick<AppState, 'studioConnection' | 'studioModels' | 'studioModelDirectory' | 'studioVideoModelsByMode' | 'studioImageDirectoryUnavailable'>;
+type TestState = StudioSlice & Catalog & Pick<AppState, 'studioExecutions' | 'studioSubmitting' | 'studioHistoryLimits'>;
+const makeStore = (catalog: Partial<Catalog> = {}) => create<TestState>()((...args) => ({
   ...(createStudioSlice as unknown as StateCreator<TestState>)(...args),
   studioExecutions: {}, studioSubmitting: {}, studioHistoryLimits: {},
+  studioConnection: 'idle', studioModels: {}, studioModelDirectory: {}, studioVideoModelsByMode: {}, studioImageDirectoryUnavailable: false, ...catalog,
 }));
 beforeEach(() => { vi.restoreAllMocks(); vi.mocked(studioWorkspace).mockReset().mockResolvedValue({ ok: true }); vi.stubGlobal('indexedDB', new IDBFactory()); });
 describe('local short drama authoring drafts', () => {
@@ -23,11 +25,10 @@ describe('local short drama authoring drafts', () => {
       shots: [{ id: 'shot-1', title: '开场', description: '远景', duration: 4 }],
     });
     await store.getState().saveStudio();
-    const reopened = create<AppState>()((...args) => ({
-      ...createStudioSlice(...args), studioConnection: 'ready',
+    const reopened = makeStore({ studioConnection: 'ready',
       studioModels: { text: ['text'], image: ['existing-image'] },
       studioVideoModelsByMode: { storyboard: ['other', 'hg-video-agnes-2.5'] },
-    } as AppState));
+    });
     await reopened.getState().loadStudio();
     const draft = await repository.readStudioDrafts();
     expect(draft.projects[0].episodes[0]).toEqual({

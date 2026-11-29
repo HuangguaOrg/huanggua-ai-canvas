@@ -57,6 +57,12 @@ export async function uploadStudioLocalFile(
   }
 }
 export function workspaceError(error: unknown): string {
+  if (error === 'studio_model_review_changed') return '模型或分辨率已变化，请重新打开生成确认。';
+  if (error === 'studio_image_directory_unavailable') return '图片目录暂不可读，刷新后可重新选档。';
+  if (error === 'studio_variant_required') return '当前目录仅有特殊档位，请在模型设置中选档。';
+  if (error === 'studio_task_range_invalid') return '请重新选择本次制作的分集。';
+  if (error === 'studio_request_too_large') return '本次制作内容过长，请减少分集或缩短制作要求。';
+  if (error === 'studio_run_models_busy') return '当前任务正在使用已提交的模型，结束后可按新设置生成。';
   if (error === 'studio_attachment_limit') return '每条消息最多添加 5 个附件，请移除部分附件后重试。';
   if (error === 'studio_project_storage_unavailable') return '附件未完整保存：项目存储目录不可用或磁盘写入失败，请检查目录权限和剩余空间后重新上传。';
   if (error === 'studio_connection_lost' || error === 'studio_transport_failed') return '与短剧执行服务的连接已断开，请恢复连接后重试。';

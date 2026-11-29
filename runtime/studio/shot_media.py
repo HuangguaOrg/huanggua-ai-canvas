@@ -148,9 +148,9 @@ class _Overlay(importlib.abc.MetaPathFinder, importlib.abc.Loader):
             'lib.generation.generation_queue': [
                 # Reattaching to an accepted text task compares the caller's own prompt inputs.
                 ('_LEGACY_TEXT_PAYLOAD_KEYS = frozenset({"projects_root"})',
-                 '_LEGACY_TEXT_PAYLOAD_KEYS = frozenset({"projects_root", "desktop_video"})'),
+                 '_LEGACY_TEXT_PAYLOAD_KEYS = frozenset({"projects_root", "desktop_video", "desktop_models"})'),
                 ('        requested_facts = _reference_request_facts(task_type, payload)',
-                 '        payload = await video_specs.freeze_task(project_name, task_type, script_file, resource_id, payload)\n'
+                 '        payload = await video_specs.freeze_task(project_name, task_type, script_file, resource_id, payload, media_type)\n'
                  '        requested_facts = _reference_request_facts(task_type, payload)'),
             ],
         })

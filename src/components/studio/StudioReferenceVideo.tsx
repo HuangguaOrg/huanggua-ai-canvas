@@ -13,6 +13,8 @@ import { Feedback, type ProductionReply } from './StudioProductionSetup';
 interface Unit { unit_id: string; text: string; duration_seconds: number; note?: string; source_text?: string; needs_replan?: boolean; pending_authoring?: boolean; generated_assets?: { video_clip?: string; video_thumbnail?: string } }
 interface Capability { unregistered_references?: string[]; allowed_durations?: number[]; problems?: unknown[]; problem?: unknown; unavailable_references?: { name: string }[] }
 interface Admission extends ProductionReply {
+  reviewedModel?: string;
+  reviewedResolution?: string;
   estimated_cost?: Record<string, number>;
   unpriced_count?: number;
   needs_confirmation?: boolean;
@@ -66,7 +68,10 @@ export default function StudioReferenceVideo({ project, episode }: { project: St
       const result = await studioWorkspace<Admission>(scope, batch ? 'reference_batch_preview' : 'reference_precheck', { id: batch ? undefined : unit.unit_id, data: {} });
       if (result.rejected || result.decision === 'blocked') { setPreview(result.diagnostic ?? result); return; }
       const confirmations = Object.fromEntries((result.confirmation?.tiers ?? []).flatMap(tier => tier.unit_ids.map(id => [id, tier.request_duration_seconds])));
-      setConfirm({ action: batch ? 'reference_batch' : 'reference_generate', id: batch ? undefined : unit.unit_id, data: batch ? { confirmed_request_durations: confirmations } : result.needs_confirmation ? { confirmed_request_duration_seconds: result.request_duration } : {}, reply: result });
+      const data = batch ? { confirmed_request_durations: confirmations }
+        : result.needs_confirmation ? { confirmed_request_duration_seconds: result.request_duration } : {};
+      setConfirm({ action: batch ? 'reference_batch' : 'reference_generate', id: batch ? undefined : unit.unit_id,
+        data: { ...data, reviewedModel: result.reviewedModel, reviewedResolution: result.reviewedResolution }, reply: result });
     } catch (e) { setError(workspaceError(e)); } finally { setBusy(false); }
   };
   const submit = async () => { if (!confirm) return; setBusy(true); setError(''); try { if (await perform(confirm.action, confirm.id, confirm.data)) setConfirm(undefined); } catch (e) { setError(workspaceError(e)); } finally { setBusy(false); } };

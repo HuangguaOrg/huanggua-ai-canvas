@@ -1,13 +1,21 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store/useAppStore';
-import type { StudioArtifact, StudioExecution } from '../types/studio';
+import type { StudioArtifact, StudioEpisode, StudioExecution } from '../types/studio';
+import { studioTargets } from './studioTaskModels';
 import { importStudioArtifact, isStudioArtifactAvailable } from './fileService';
 
-export function studioRequest<T>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
+function studioPayload(operation: string, payload: Record<string, unknown>) {
   const project = useAppStore.getState().studioDraft.projects.find(p => p.id === payload.projectId);
   const episode = project?.episodes.find(e => e.id === payload.episodeId);
   const needsSource = operation === 'workspace' && ['initialize', 'blank_script', 'source_save', 'plan_generate', 'review_confirm', 'prompts_generate'].includes(String(payload.action));
-  return invoke<T>('studio_request', { operation, payload: { ...(episode ? { title: project!.name, models: episode.models ?? {}, nativeVideoResolution: episode.nativeVideoResolution ?? null, contentMode: project!.contentMode ?? 'drama', generationMode: project!.generationMode ?? 'storyboard', ...(project!.styleTemplateId ? { styleTemplateId: project!.styleTemplateId } : {}), ...(project!.aspectRatio ? { aspectRatio: project!.aspectRatio } : {}), ...(project!.customResolution ? { customResolution: project!.customResolution } : {}), episodeIds: project!.episodes.map(e => e.id), episodeTitle: episode.name, ...(needsSource ? { sourceText: episode.script } : {}) } : {}), ...payload } });
+  return { ...(episode ? { title: project!.name, models: episode.models ?? {}, explicitModels: episode.pickedModels ?? {},
+    nativeVideoResolution: episode.nativeVideoResolution ?? null, contentMode: project!.contentMode ?? 'drama',
+    generationMode: project!.generationMode ?? 'storyboard', ...(project!.styleTemplateId ? { styleTemplateId: project!.styleTemplateId } : {}),
+    ...(project!.aspectRatio ? { aspectRatio: project!.aspectRatio } : {}), ...(project!.customResolution ? { customResolution: project!.customResolution } : {}),
+    episodeIds: project!.episodes.map(e => e.id), episodeTitle: episode.name, ...(needsSource ? { sourceText: episode.script } : {}) } : {}), ...payload };
+}
+export function studioRequest<T>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
+  return invoke<T>('studio_request', { operation, payload: studioPayload(operation, payload) });
 }
 export function studioError(error: unknown): string {
   return typeof error === 'string' && /^studio_[a-z_]+$/.test(error) ? error : 'studio_execution_failed';
@@ -16,7 +24,7 @@ const imports = new Map<string, StudioArtifact>();
 let polling = false;
 let retryImports = false;
 let importEpoch: number | undefined;
-/** Polling only reads state; never resubmits generation. Captured IDs isolate late results. */
+/** Imports receipts and wakes explicitly queued, never-dispatched messages. Unknown acknowledgements require manual recovery. */
 export async function pollStudioExecutions(options?: { retryImports?: boolean }): Promise<void> {
   if (options?.retryImports) retryImports = true;
   if (polling || useAppStore.getState().studioConnection !== 'ready') return;
@@ -52,6 +60,12 @@ export async function pollStudioExecutions(options?: { retryImports?: boolean })
           } catch { artifact.importError = true; }
         }
         if (useAppStore.getState().studioEpoch === epoch) useAppStore.getState().updateStudioExecution(key, result);
+        const latest = useAppStore.getState();
+        const waiting = latest.studioDraft.projects.find(p => p.id === project.id)?.episodes.find(e => e.id === episode.id)?.submission;
+        if (latest.studioEpoch === epoch && waiting?.waitingForIdle && latest.studioDeferredIds?.[key] === waiting.requestId && !latest.studioSubmitting[key]
+          && !Object.entries(latest.studioExecutions).some(([id, ex]) => id.startsWith(project.id + '/') && (ex.status === 'running' || ex.queued?.length))) {
+          await latest.runStudio(waiting.models, true, { projectId: project.id, episodeId: episode.id, waitingId: waiting.requestId });
+        }
       } catch (error) {
         if (useAppStore.getState().studioEpoch !== epoch) return;
         const previous = useAppStore.getState().studioExecutions[key];
@@ -65,25 +79,43 @@ export async function pollStudioExecutions(options?: { retryImports?: boolean })
 }
 export async function submitStudio(projectId: string, episodeId: string, selectedModels: Record<string, string>, retry = false): Promise<void> {
   const state = useAppStore.getState();
+  const epoch = state.studioEpoch;
   const project = state.studioDraft.projects.find(p => p.id === projectId);
   const episode = project?.episodes.find(e => e.id === episodeId);
   if (!project || !episode) throw new Error('studio_invalid_project');
-  const submission = retry ? episode.submission : {
-    requestId: crypto.randomUUID(), models: selectedModels, nativeVideoResolution: episode.nativeVideoResolution ?? null, episodeTitle: episode.name, sourceText: episode.script, brief: episode.agentBrief, attachments: episode.attachments ?? [], rewriteAnchor: episode.rewriteAnchor,
+  const targets = studioTargets(project, episode);
+  if (!retry && !targets.length) throw 'studio_task_range_invalid';
+  const submission: StudioEpisode['submission'] = retry ? episode.submission : {
+    requestId: crypto.randomUUID(), models: { ...selectedModels }, nativeVideoResolution: episode.nativeVideoResolution ?? null,
+    targets: targets.map(e => ({ id: e.id, title: e.name, sourceText: e.script, nativeVideoResolution: e.nativeVideoResolution ?? null,
+      resolvedVideoResolution: e.nativeVideoResolution || state.studioVideoSpecs?.[selectedModels.video]?.default_resolution || undefined })),
+    episodeTitle: episode.name, sourceText: targets.some(e => e.id === episodeId) ? episode.script : '', brief: episode.agentBrief, attachments: episode.attachments ?? [], rewriteAnchor: episode.rewriteAnchor,
     content: [
-      `这是黄瓜 AI 客户端的短剧：${project.name}，当前分集：${episode.name}。同剧各集共享角色、场景和道具，先复用正式资产。使用短剧工作区的正式工作流与工具完成下面的制作要求，生成文件保存到当前项目的标准产物目录，不访问其他项目。`,
+      `这是黄瓜 AI 客户端的短剧：${project.name}。本次制作范围：${targets.map(e => e.name).join('、')}。同剧各集共享角色、场景和道具，先复用正式资产。使用短剧工作区的正式工作流，只处理本次制作范围，生成文件保存到当前项目的标准产物目录。`,
       '如果制作要求只要求文字、规划或分镜，则只执行相应阶段，不擅自生成付费图片或视频。实际媒体生成只使用本项目配置的黄瓜 AI 模型。需要用户选择时使用 AskUserQuestion。',
       '先读取当前正式项目、原文与脚本。下列内容仅为客户端本地草稿，空值不代表正式原文或脚本不存在；不要用空草稿覆盖正式内容。短剧用户要求原创时先创作并登记本集故事，要求拆镜时调用脚本规划，不能把提示词编写当成故事创作。广告项目继续使用广告 brief 的专用脚本生成流程。',
-      `当前界面阶段（不限定用户的制作要求）：${state.studioStage}`, `本地原文草稿：\n${episode.script}`, `本地手工分镜草稿：\n${JSON.stringify(episode.shots)}`,
+      `当前界面阶段（不限定用户的制作要求）：${state.studioStage}`,
+      ...targets.map(e => `${e.name} · 本地原文草稿：\n${e.script}\n本地手工分镜草稿：\n${JSON.stringify(e.shots)}`),
       `本轮制作要求：\n${episode.agentBrief || '请查看附图。'}`,
     ].join('\n\n'),
   };
   if (!submission) throw new Error('studio_submission_missing');
   if (!retry && episode.submission) throw 'studio_submission_uncertain';
-  state.setStudioSubmission(projectId, episodeId, submission);
+  const dispatch = { ...submission, waitingForIdle: false };
+  const payload = { projectId, episodeId, title: `${project.name} · ${episode.name}`, ...dispatch };
+  if (!retry && (Array.from(dispatch.content).length > 300_000
+    || new TextEncoder().encode(JSON.stringify(studioPayload('run', payload))).length > 1_000_000)) throw 'studio_request_too_large';
+  state.setStudioSubmission(projectId, episodeId, dispatch);
   await state.saveStudio();
   if (useAppStore.getState().studioSave === 'error') throw 'studio_save_failed';
-  const result = await studioRequest<{ status: string; error?: string; requestId?: string }>('run', { projectId, episodeId, title: `${project.name} · ${episode.name}`, ...submission });
+  if (useAppStore.getState().studioEpoch !== epoch) throw 'studio_connection_lost';
+  const result = await studioRequest<{ status: string; error?: string; requestId?: string }>('run', payload);
+  if (useAppStore.getState().studioEpoch !== epoch) throw 'studio_connection_lost';
+  if (result.status === 'deferred' && result.requestId === submission.requestId) {
+    useAppStore.getState().setStudioSubmission(projectId, episodeId, { ...submission, waitingForIdle: true });
+    await useAppStore.getState().saveStudio();
+    return;
+  }
   if (result.status === 'rejected' && result.requestId === submission.requestId) {
     const latest = useAppStore.getState();
     const current = latest.studioDraft.projects.find(p => p.id === projectId)?.episodes.find(e => e.id === episodeId);

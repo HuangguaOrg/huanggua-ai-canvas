@@ -39,12 +39,28 @@ export interface StudioVideoSpec {
   default_resolution?: string | null;
   seconds_by_resolution?: Record<string, number[]>;
 }
+export type StudioModelKind = 'video' | 'image' | 'text';
+/** Display metadata never replaces the ID used to submit a request. */
+export interface StudioModelDisplay {
+  display_name: string;
+  governed?: boolean;
+  aliases?: string[];
+  family?: { id: string; name: string; variant: string; description?: string; recommended?: boolean };
+}
+export type StudioModelDirectory = Partial<Record<StudioModelKind, Record<string, StudioModelDisplay>>>;
+export interface StudioTaskEpisode {
+  id: string; title: string; sourceText: string; nativeVideoResolution: string | null;
+  resolvedVideoResolution?: string;
+}
 export interface StudioEpisode {
   id: string; name: string; script: string; agentBrief: string; shots: StudioShot[];
   attachments?: StudioAttachment[]; rewriteAnchor?: string;
   models?: Record<string, string>;
   nativeVideoResolution?: string;
-  submission?: { requestId: string; content: string; models: Record<string, string>; nativeVideoResolution?: string | null; episodeTitle?: string; sourceText?: string; brief?: string; attachments?: StudioAttachment[]; rewriteAnchor?: string };
+  targetEpisodeIds?: string[];
+  pickedModels?: Partial<Record<StudioModelKind, string>>;
+  lastTask?: { models: Record<string, string>; targets?: Omit<StudioTaskEpisode, 'sourceText'>[] };
+  submission?: { requestId: string; content: string; models: Record<string, string>; targets?: StudioTaskEpisode[]; waitingForIdle?: boolean; nativeVideoResolution?: string | null; episodeTitle?: string; sourceText?: string; brief?: string; attachments?: StudioAttachment[]; rewriteAnchor?: string };
 }
 export interface StudioArtifact { id: string; name: string; kind: 'image' | 'video' | 'audio' | 'text' | 'file'; size: number; url?: string; imported?: boolean; importError?: boolean }
 export interface StudioEntry {

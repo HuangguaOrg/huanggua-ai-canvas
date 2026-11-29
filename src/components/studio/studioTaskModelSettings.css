@@ -1,0 +1,18 @@
+.studio-model-popup.ui-menu {
+  position: fixed; z-index: 465; width: min(18rem, calc(100vw - 1rem)); max-height: min(25rem, 55vh);
+  overflow: auto; padding: .45rem; font-size: .75rem; color: var(--theme-text);
+}
+.studio-model-heading, .studio-model-row { display: flex; align-items: center; gap: .45rem; }
+.studio-model-heading { padding: 0 .35rem .25rem; }
+.studio-model-heading button { padding: .35rem; border-radius: .3rem; }
+.studio-model-row { width: 100%; min-height: 2rem; padding: .3rem .4rem; text-align: start; border-radius: .35rem; overflow-wrap: anywhere; }
+.studio-model-row svg { flex-shrink: 0; }
+.studio-model-row[disabled] { opacity: .55; }
+.studio-model-row:hover, .studio-model-heading button:hover { background: var(--theme-hover); }
+.studio-model-row small, .studio-model-value, .studio-model-popup p { color: var(--theme-text-secondary); }
+.studio-model-value { flex: 1; min-width: 0; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; text-align: end; }
+.studio-model-popup p, .studio-model-popup ul { padding: .35rem .4rem; }
+.studio-model-popup :focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .studio-model-row { transition: background-color .1s; }
+}

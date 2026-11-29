@@ -73,7 +73,8 @@ export default function StudioShotGenerate({ scope, shotId, kind, formal, prompt
   const executeGenerate = async () => {
     setBusy(true); setMessage(''); setReply(undefined);
     try {
-      const result = await studioWorkspace<ProductionReply>(scope, recovery ? 'shot_recover' : 'shot_generate', { id: shotId, data: { kind, ...(recovery ? { taskId: recovery } : {}) } });
+      const result = await studioWorkspace<ProductionReply>(scope, recovery ? 'shot_recover' : 'shot_generate', { id: shotId,
+        data: { kind, ...(recovery ? { taskId: recovery } : { reviewedModel: precheck?.model, reviewedResolution: precheck?.targetResolution }) } });
       setReply(result);
       setPrecheck(null);
       if (!result.rejected && typeof result.task_id === 'string') { setSubmitted(result.task_id); setMessage('生成任务已提交，可在制作进度中查看。'); }
@@ -122,7 +123,7 @@ export default function StudioShotGenerate({ scope, shotId, kind, formal, prompt
     {reply?.rejected && <div role="alert" className="ui-alert"><Feedback value={reply.diagnostic} /></div>}
     <ModalOverlay isOpen={!!precheck} onClose={() => !busy && setPrecheck(null)} ariaLabel={t('确认生成规格与素材暂存')} zIndex={470} className="studio-editor ui-scroll max-h-[85vh] w-[min(640px,92vw)] space-y-3 overflow-auto p-3">
       <h2 className="text-sm font-semibold">{kind === 'image' ? '确认图片参考生成规格' : '确认视频参考生成规格'}</h2>
-      <p className="text-xs text-canvas-text-secondary">生成将使用当前分集配置的黄瓜 AI 模型并消耗账号余额。请核对以下规格与参考素材清单：</p>
+      <p className="text-xs text-canvas-text-secondary">{t('生成将按账号实际用量计费，本次规格暂无可靠报价。')}</p>
       {precheck && <StudioStagingNotice precheck={precheck} />}
       <div className="flex justify-end gap-2 pt-2">
         <button type="button" className="ui-btn" disabled={busy} onClick={() => setPrecheck(null)}>{t('取消')}</button>

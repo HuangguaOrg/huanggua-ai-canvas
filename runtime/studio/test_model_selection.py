@@ -22,9 +22,14 @@ def bridge_functions(**values):
     for node in tree.body:
         node.decorator_list = []
     import video_specs
+    import task_scope
+    from model_directory import image_directory
     aliases = json.loads(source.with_name('legacy-media-model-ids.json').read_text(encoding='utf-8'))
     scope = {'json': json, 're': re, 'asyncio': asyncio, 'Request': object, 'video_specs': video_specs,
-             'legacy_media_ids': aliases, **values}
+             'legacy_media_ids': aliases, 'image_display': {}, 'image_directory_owner': None,
+             'image_directory_unavailable': False, 'image_directory': image_directory,
+             'task_episodes': task_scope.task_episodes, 'project_busy': task_scope.project_busy,
+             'resolve_targets': task_scope.resolve_targets, 'video_setting': task_scope.video_setting, **values}
     exec(compile(tree, str(source), 'exec'), scope)
     return scope
 
@@ -112,7 +117,8 @@ class ModelSelectionTest(unittest.IsolatedAsyncioTestCase):
                 }
                 client = MagicMock()
                 client.__aenter__.return_value.get = AsyncMock(return_value=Mock(status_code=200, is_success=True, json=lambda: {'project': project}))
-                service = SimpleNamespace(send_or_create=AsyncMock(return_value={'session_id': 'chat'}))
+                service = SimpleNamespace(send_or_create=AsyncMock(return_value={'session_id': 'chat'}),
+                                          session_manager=SimpleNamespace(sessions={}))
                 bindings = {}
                 models = {'text': ['text'], 'image': images, 'video': videos}
                 scope = bridge_functions(

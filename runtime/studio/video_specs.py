@@ -5,6 +5,7 @@ from dataclasses import replace
 from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
+from model_directory import display_entry
 
 ORIGIN = "https://huanggua.my"
 # Replaced together on every authenticated account refresh. Never contains a key.
@@ -13,9 +14,7 @@ catalog: dict[str, dict] = {}
 
 def entry(row):
     model = row["id"]
-    name = row.get("display_name")
-    name = name.strip()[:300] if isinstance(name, str) and name.strip() else model
-    item = {"id": model, "display_name": name, "spec_status": "unknown",
+    item = {"id": model, **display_entry(row), "spec_status": "unknown",
             "seconds_by_resolution": {}, "default_resolution": None}
     by_size = row.get("seconds_by_resolution")
     preferred = row.get("default_resolution")
@@ -117,10 +116,17 @@ def require_seconds(spec, size, seconds):
         raise ValueError("studio_video_duration_conflict")
 
 
-async def freeze_task(project_name, task_type, script_file, resource_id, payload):
+MODEL_FIELDS = ('default_text_backend', 'text_backend_simple', 'text_backend_complex', 'default_image_backend',
+                'image_provider_t2i', 'image_provider_i2i', 'video_backend', 'video_provider_i2v', 'video_provider_r2v')
+
+
+async def freeze_task(project_name, task_type, script_file, resource_id, payload, media_type=None):
     """The accepted episode selection travels with a queued task across app restarts."""
     planning = task_type in ('text_drama_script_plan', 'text_narration_script_plan', 'text_reference_script_plan')
-    if not planning and task_type not in ('video', 'reference_video'):
+    if payload and ('desktop_models' in payload or 'desktop_video' in payload):
+        payload = {k: v for k, v in payload.items() if k not in ('desktop_models', 'desktop_video')}
+    video_job = task_type in ('video', 'reference_video')
+    if not (planning or video_job or task_type.startswith('text_') or media_type == 'image'):
         return payload
     import asyncio
     from lib.project.project_manager import get_project_manager
@@ -128,6 +134,13 @@ async def freeze_task(project_name, task_type, script_file, resource_id, payload
     from lib.artifacts.video_visual_provenance import resolve_video_aspect_ratio
     pm = get_project_manager()
     project = await asyncio.to_thread(pm.load_project, project_name)
+    if media_type == 'image' and project.get('desktop_image_unavailable'):
+        raise ValueError('studio_model_unavailable')
+    refs = {key: project[key] for key in MODEL_FIELDS if isinstance(project.get(key), str) and project[key]}
+    if refs:
+        payload = {**(payload or {}), 'desktop_models': refs}
+    if not (planning or video_job):
+        return payload
     episode_number = (payload or {}).get('episode')
     if not planning:
         script = (script_file or (payload or {}).get('script_file') or '').removeprefix('scripts/')
@@ -139,7 +152,7 @@ async def freeze_task(project_name, task_type, script_file, resource_id, payload
         if reason not in ('studio_video_model_incompatible', 'studio_video_specs_unavailable', 'studio_video_resolution_conflict'):
             reason = 'studio_model_unavailable'
         raise ValueError(reason)
-    if not spec or not spec.get('managed'):
+    if not spec or not spec.get('resolution'):
         return payload
     frozen = dict(spec)
     if not planning:
@@ -156,8 +169,13 @@ def install_task_selection():
     def load_project(manager, name):
         project = original(manager, name)
         task = CURRENT_TASK.get() or {}
-        frozen = (task.get('payload') or {}).get('desktop_video')
-        if frozen and task.get('project_name') == name:
+        payload = task.get('payload') or {}
+        if task.get('project_name') != name:
+            return project
+        refs = payload.get('desktop_models') or {}
+        project.update({key: refs[key] for key in MODEL_FIELDS if key in refs})
+        frozen = payload.get('desktop_video')
+        if frozen:
             ref = frozen['ref']
             project.update(video_backend=ref, video_provider_i2v=ref, video_provider_r2v=ref)
             project.setdefault('model_settings', {}).setdefault(ref, {})['resolution'] = frozen['resolution']
@@ -173,6 +191,10 @@ def install_task_selection():
 
 async def validate_wire(backend, request, frozen):
     model = backend.model
+    if frozen and frozen.get('managed') is False and catalog.get(model, {}).get('spec_status') == 'legacy':
+        if frozen['ref'].partition('/')[2] != model or frozen['resolution'] != request.resolution:
+            raise ValueError('studio_video_resolution_conflict')
+        return
     if not frozen and catalog.get(model, {}).get('spec_status') in (None, 'legacy'):
         return
     async with backend.client() as client:
