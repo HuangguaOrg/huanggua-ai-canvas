@@ -2,6 +2,13 @@
  * 通用 / Header / Titlebar / Toast / 节点菜单 / 侧边栏 / 关于弹窗
  */
 const common = {
+  "软件更新": "Software update",
+  "现在更新黄瓜 AI 画布吗？安装完成后会重新启动。": "Update Huanggua AI Canvas now? The app will restart after installation.",
+  "是否下载 Windows 兼容版完整安装包？": "Download the full installer for Windows Legacy?",
+  "下载兼容版": "Download Legacy installer",
+  "下载 Windows 兼容版 v{version}": "Download Windows Legacy v{version}",
+  "可用版本已变更，请重新确认。": "The available version has changed. Please confirm again.",
+  "已打开兼容版下载，请运行安装包完成更新。": "Legacy download opened. Run the installer to finish updating.",
   "项目素材目录不可用或归属未能确认，请检查原保存目录及访问权限后重试；原有文件已保留": "Project media storage is unavailable or its ownership could not be verified. Check the original save directory and access permissions, then retry. Existing files have been preserved.",
   "项目存储设置已变化，请重试当前操作": "Project storage settings changed. Please retry the operation.",
   "项目存储配置尚未就绪，请在主窗口重新加载设置后重试": "Project storage is not ready. Reload settings in the main window and retry.",

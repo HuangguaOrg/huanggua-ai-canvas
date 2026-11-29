@@ -7,12 +7,16 @@ import type { AppUpdateProgress } from '../../src/services/updateService';
 
 const mocks = vi.hoisted(() => ({
   check: vi.fn(),
+  getName: vi.fn(),
+  open: vi.fn(),
   prepare: vi.fn(),
   downloadAndInstall: vi.fn(),
   relaunch: vi.fn(),
   invoke: vi.fn(),
 }));
 
+vi.mock('@tauri-apps/api/app', () => ({ getName: mocks.getName }));
+vi.mock('@tauri-apps/plugin-shell', () => ({ open: mocks.open }));
 vi.mock('@tauri-apps/plugin-updater', () => ({ check: mocks.check }));
 vi.mock('../../src/services/appUpdateReadiness', () => ({ prepareAppUpdate: mocks.prepare }));
 vi.mock('@tauri-apps/plugin-process', () => ({ relaunch: mocks.relaunch }));
@@ -25,6 +29,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.resetModules();
   vi.stubGlobal('window', { __TAURI__: {} });
+  mocks.getName.mockResolvedValue('黄瓜 AI 画布');
   mocks.prepare.mockResolvedValue(() => {});
   mocks.downloadAndInstall.mockResolvedValue(undefined);
   mocks.relaunch.mockResolvedValue(undefined);
@@ -211,5 +216,55 @@ describe('downloadAndInstallUpdate', () => {
 
     await expect(downloadAndInstallUpdate((progress) => snapshots.push(progress))).resolves.toBe(false);
     expect(snapshots.at(-1)).toMatchObject({ phase: 'error', message: '重启失败，请手动重启应用' });
+  });
+});
+
+
+describe('explicit consent on the discovered edition and version', () => {
+  beforeEach(() => { vi.stubEnv('DEV', false); });
+
+  it('coalesces concurrent discovery and exposes only metadata', async () => {
+    const { discoverPublishedUpdate, checkForUpdate } = await import('../../src/services/updateService');
+    const [automatic, manual] = await Promise.all([discoverPublishedUpdate(), checkForUpdate({ manual: true })]);
+    expect(automatic).toEqual(manual);
+    expect(automatic).not.toHaveProperty('rid');
+    expect(mocks.check).toHaveBeenCalledOnce();
+    expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+
+  it('requires new consent when the published version changed since the prompt', async () => {
+    const { downloadAndInstallUpdate } = await import('../../src/services/updateService');
+    const report = vi.fn();
+    await expect(downloadAndInstallUpdate(report, '0.8.17')).resolves.toBe(false);
+    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'version-changed', version: '0.8.18' }));
+    expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(mocks.downloadAndInstall).not.toHaveBeenCalled();
+    expect(mocks.relaunch).not.toHaveBeenCalled();
+  });
+
+  it('Legacy discovers without opening anything and offers only its own installer after consent', async () => {
+    mocks.getName.mockResolvedValue('黄瓜 AI 画布 Legacy');
+    mocks.invoke.mockResolvedValue('0.11.18');
+    const { discoverPublishedUpdate, downloadAndInstallUpdate } = await import('../../src/services/updateService');
+    expect(await discoverPublishedUpdate()).toEqual({ available: true, version: '0.11.18', legacyInstaller: true });
+    expect(mocks.open).not.toHaveBeenCalled();
+    const report = vi.fn();
+    expect(await downloadAndInstallUpdate(report, '0.11.17')).toBe(false);
+    expect(mocks.open).not.toHaveBeenCalled();
+    expect(await downloadAndInstallUpdate(report, '0.11.18')).toBe(true);
+    expect(mocks.open).toHaveBeenCalledExactlyOnceWith('https://github.com/HuangguaOrg/huanggua-ai-canvas/releases/download/v0.11.18/HuangGuaAI-0.11.18-windows-x64-legacy-setup.exe');
+    expect(mocks.check).not.toHaveBeenCalled();
+    expect(mocks.downloadAndInstall).not.toHaveBeenCalled();
+    expect(mocks.prepare).not.toHaveBeenCalled();
+  });
+
+  it('treats a withdrawn release or malformed legacy metadata as unavailable for installation', async () => {
+    mocks.getName.mockResolvedValue('黄瓜 AI 画布 Legacy');
+    mocks.invoke.mockResolvedValueOnce(null).mockResolvedValueOnce('1.0.0/foo');
+    const { discoverPublishedUpdate, downloadAndInstallUpdate } = await import('../../src/services/updateService');
+    expect(await discoverPublishedUpdate()).toEqual({ available: false });
+    expect(await downloadAndInstallUpdate(vi.fn(), '1.0.0')).toBe(false);
+    expect(mocks.open).not.toHaveBeenCalled();
   });
 });

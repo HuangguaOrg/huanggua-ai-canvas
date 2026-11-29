@@ -1,8 +1,7 @@
 /**
  * 应用更新服务
  *
- * 启动时静默检查已配置的签名更新通道是否有新版本。
- * 不自动下载，用户可在吉祥物的聊天气泡中决定是否更新。
+ * 发布目录只用于发现；用户确认后才下载对应版本。
  */
 const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
 // 每个更新源单独超时；失败后由原生 updater 尝试配置中的下一个地址。
@@ -57,15 +56,16 @@ export interface UpdateInfo {
   version: string;
   body?: string;
   date?: string;
+  legacyInstaller?: boolean;
 }
 
 export type UpdateCheckResult =
   | { available: false }
-  | { available: true; version: string; body?: string; date?: string };
+  | ({ available: true } & UpdateInfo);
 
 /** 仅当前运行期使用；下载字节来自 updater 原生事件。 */
 export interface AppUpdateProgress {
-  phase: 'checking' | 'downloading' | 'installing' | 'restarting' | 'complete' | 'no-update' | 'error';
+  phase: 'checking' | 'downloading' | 'installing' | 'restarting' | 'complete' | 'no-update' | 'version-changed' | 'external' | 'error';
   downloadedBytes: number;
   totalBytes?: number;
   version?: string;
@@ -78,47 +78,48 @@ export function isAppUpdateRunning(progress: AppUpdateProgress | null): boolean 
 
 let updateInFlight: Promise<boolean> | null = null;
 
-/**
- * 仅检测是否有新版本可用，不下载不安装。
- * 仅在 Tauri 环境下生效。
- */
-export async function checkForUpdate(options: { manual?: boolean } = {}): Promise<UpdateCheckResult> {
-  if (!isTauri) {
-    if (options.manual) throw new Error(DESKTOP_REQUIRED);
-    return { available: false };
+let discoveryInFlight: Promise<UpdateCheckResult> | null = null;
+
+async function isLegacyEdition(): Promise<boolean> {
+  const { getName } = await import('@tauri-apps/api/app');
+  return (await getName()).endsWith(' Legacy');
+}
+
+async function legacyVersion(): Promise<string | null> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const version = await invoke<string | null>('check_legacy_app_release');
+  if (version !== null && !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('invalid release JSON');
+  return version;
+}
+
+async function readRelease(): Promise<UpdateCheckResult> {
+  if (!isTauri) throw new Error(DESKTOP_REQUIRED);
+  if (isDevMode()) throw new Error(RELEASE_REQUIRED);
+  if (await isLegacyEdition()) {
+    const version = await legacyVersion();
+    return version ? { available: true, version, legacyInstaller: true } : { available: false };
   }
 
+  const update = await checkUpdateChannel();
+  if (!update) return { available: false };
   try {
-    if (isDevMode()) {
-      if (options.manual) throw new Error(RELEASE_REQUIRED);
-      console.log('[Updater] 开发模式，跳过更新检查');
-      return { available: false };
-    }
+    return { available: true, version: update.version, body: update.body, date: update.date };
+  } finally {
+    await update.close().catch(() => {});
+  }
+}
 
-    const update = await checkUpdateChannel();
+/** Manual and automatic checks can share metadata, never an installable native resource. */
+export function discoverPublishedUpdate(): Promise<UpdateCheckResult> {
+  discoveryInFlight ??= readRelease().finally(() => { discoveryInFlight = null; });
+  return discoveryInFlight;
+}
 
-    if (!update) {
-      console.log('[Updater] 当前已是最新版本');
-      return { available: false };
-    }
-
-    console.log(`[Updater] 发现新版本 v${update.version}`);
-    try {
-      return { available: true, version: update.version, body: update.body, date: update.date };
-    } finally {
-      // Cleanup failure must not hide a successfully discovered release.
-      await update.close().catch(() => {});
-    }
-  } catch (err) {
-    if (options.manual) throw err;
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes('404') || msg.includes('Not Found')) {
-      console.log('[Updater] 暂无 Release（没有发布过版本）');
-    } else if (msg.includes('NetworkError') || msg.includes('Failed to fetch') || msg.includes('ENOTFOUND')) {
-      console.log('[Updater] 网络不可用，跳过更新检查');
-    } else {
-      console.warn('[Updater] 更新检查失败:', err);
-    }
+export async function checkForUpdate(options: { manual?: boolean } = {}): Promise<UpdateCheckResult> {
+  try {
+    return await discoverPublishedUpdate();
+  } catch (error) {
+    if (options.manual) throw error;
     return { available: false };
   }
 }
@@ -127,15 +128,15 @@ export async function checkForUpdate(options: { manual?: boolean } = {}): Promis
  * 用户主动触发：检查、下载、安装、重启。
  * 仅在 Tauri 环境下生效。
  */
-export function downloadAndInstallUpdate(onProgress?: (progress: AppUpdateProgress) => void): Promise<boolean> {
+export function downloadAndInstallUpdate(onProgress?: (progress: AppUpdateProgress) => void, expectedVersion?: string): Promise<boolean> {
   if (!isTauri) return Promise.resolve(false);
-  // 吉祥物与「关于」共用一次下载安装，避免并发调用原生安装器。
+  // 提醒与「关于」共用一次下载安装，避免并发调用原生安装器。
   if (updateInFlight) return updateInFlight;
-  updateInFlight = performUpdate(onProgress).finally(() => { updateInFlight = null; });
+  updateInFlight = performUpdate(onProgress, expectedVersion).finally(() => { updateInFlight = null; });
   return updateInFlight;
 }
 
-async function performUpdate(onProgress?: (progress: AppUpdateProgress) => void): Promise<boolean> {
+async function performUpdate(onProgress?: (progress: AppUpdateProgress) => void, expectedVersion?: string): Promise<boolean> {
   let resume: (() => void) | undefined;
   let preparation = false;
   let update: Awaited<ReturnType<typeof import('@tauri-apps/plugin-updater').check>> = null;
@@ -148,13 +149,24 @@ async function performUpdate(onProgress?: (progress: AppUpdateProgress) => void)
   try {
     report({});
 
-    const { relaunch } = await import('@tauri-apps/plugin-process');
-
-    update = await checkUpdateChannel();
-    if (!update) {
+    const legacy = await isLegacyEdition();
+    update = legacy ? null : await checkUpdateChannel();
+    const version = legacy ? await legacyVersion() : update?.version;
+    if (!version) {
       report({ phase: 'no-update', message: '已是最新版本' });
       return false;
     }
+    if (expectedVersion && version !== expectedVersion) {
+      report({ phase: 'version-changed', version, message: '可用版本已变更，请重新确认。' });
+      return false;
+    }
+    if (legacy) {
+      const { open } = await import('@tauri-apps/plugin-shell');
+      await open(`https://github.com/HuangguaOrg/huanggua-ai-canvas/releases/download/v${version}/HuangGuaAI-${version}-windows-x64-legacy-setup.exe`);
+      report({ phase: 'external', version, message: '已打开兼容版下载，请运行安装包完成更新。' });
+      return true;
+    }
+    if (!update) return false;
 
     preparation = true;
     const { prepareAppUpdate } = await import('./appUpdateReadiness');
@@ -182,12 +194,12 @@ async function performUpdate(onProgress?: (progress: AppUpdateProgress) => void)
     console.log(`[Updater] v${update.version} 安装完成，即将重启`);
 
     report({ phase: 'restarting', message: '安装完成，正在重启...' });
+    const { relaunch } = await import('@tauri-apps/plugin-process');
     await relaunch();
 
     report({ phase: 'complete', message: '安装完成，请重启应用' });
     return true;
   } catch (err) {
-    console.warn('[Updater] 下载安装失败:', err);
     const message = preparation && err instanceof Error ? err.message : progress.phase === 'restarting'
       ? '重启失败，请手动重启应用'
       : progress.phase === 'installing'

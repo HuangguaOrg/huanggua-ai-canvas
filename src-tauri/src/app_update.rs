@@ -1,7 +1,7 @@
 //! 更新资源仅来自 updater 的原生资源表；下载可切源，验签及安装仍由原更新器完成。
 use std::{sync::Mutex, time::{Duration, Instant}};
 use tauri::{ipc::Channel, Manager, Webview};
-use tauri_plugin_updater::Update;
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 #[derive(Clone, Copy, PartialEq)]
 enum ProgressMode { Standard, #[cfg(target_os = "macos")] Silent, #[cfg(target_os = "macos")] Part }
@@ -71,6 +71,25 @@ async fn download_multipart(update: &Update, events: &Channel<serde_json::Value>
     // The signed descriptor binds the order, sizes and complete archive hash.
     manifest.verify_archive(&archive)?;
     Ok(archive)
+}
+
+/// Legacy only reads release metadata. Never give its renderer a standard installer resource.
+#[tauri::command]
+pub async fn check_legacy_app_release(webview: Webview) -> Result<Option<String>, String> {
+    crate::path_policy::ensure_trusted_caller(&webview)?;
+    if webview.label() != "main" || !webview.app_handle().package_info().name.ends_with(" Legacy") {
+        return Err("仅兼容版主窗口可检查完整安装包".into());
+    }
+    // Use the standard edition's approved public feeds, preserving Legacy's empty install endpoints.
+    let base: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+        .map_err(|_| "更新源配置无效")?;
+    let endpoints = serde_json::from_value(base["plugins"]["updater"]["endpoints"].clone())
+        .map_err(|_| "更新源配置无效")?;
+    let updater = webview.app_handle().updater_builder()
+        .endpoints(endpoints).map_err(|_| "更新源配置无效")?
+        .header("Cache-Control", "no-cache").map_err(|_| "更新源配置无效")?
+        .timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+    updater.check().await.map(|release| release.map(|r| r.version)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
