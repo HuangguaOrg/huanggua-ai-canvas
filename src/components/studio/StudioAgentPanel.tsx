@@ -11,17 +11,14 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
-  SlidersHorizontal,
   Sparkles,
   Square,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { useT } from '../../i18n';
 import type { StudioAttachment, StudioEpisode, StudioProject, StudioQuestion } from '../../types/studio';
-import Select from '../shared/Select';
-import HuangguaModelRefreshButton from '../account/HuangguaModelRefreshButton';
-import StudioVideoModelPicker from './StudioVideoModelPicker';
-import { selectStudioModel } from '../../services/studioModelSelection';
+import StudioTaskModelSettings from './StudioTaskModelSettings';
+import { studioModelKinds, studioTargets, taskModel } from '../../services/studioTaskModels';
 import StudioSessions, { StudioSessionHeaderActions } from './StudioSessions';
 import StudioAttachments, { type AttachmentHandle } from './StudioAttachments';
 import StudioMessageQueue from './StudioMessageQueue';
@@ -44,8 +41,8 @@ const TASK_STATUS_LABELS: Record<string, string> = {
 };
 
 const QUICK_PROMPTS = [
-  '拆解本集分镜脚本与剧情规划',
-  '提取并生成本集角色与场景资产图',
+  '拆解所选分集的分镜脚本与剧情规划',
+  '提取并生成所选分集的角色与场景资产图',
   '按当前分镜脚本提交生成视频',
 ];
 
@@ -66,12 +63,12 @@ export default function StudioAgentPanel({
       connection: s.studioConnection,
       error: s.studioConnectionError,
       models: s.studioModels,
+      directory: s.studioModelDirectory,
       videoModels: s.studioVideoModelsByMode,
-      videoSpecs: s.studioVideoSpecs,
-      refreshModels: s.refreshStudioModels,
       historyLimit: s.studioHistoryLimits[`${project.id}/${episode.id}`] ?? 100,
       execution: s.studioExecutions[`${project.id}/${episode.id}`],
       submitting: s.studioSubmitting[`${project.id}/${episode.id}`],
+      armed: s.studioDeferredIds?.[`${project.id}/${episode.id}`] === episode.submission?.requestId,
       connect: s.connectStudio,
       run: s.runStudio,
       control: s.controlStudio,
@@ -80,7 +77,6 @@ export default function StudioAgentPanel({
   );
 
   const [sessionsOpen, setSessionsOpen] = useState(false);
-  const [modelsOpen, setModelsOpen] = useState(false);
   const [attachmentBusy, setAttachmentBusy] = useState(false);
   const [rewriteBusy, setRewriteBusy] = useState(false);
   const [rewriteError, setRewriteError] = useState('');
@@ -145,11 +141,20 @@ export default function StudioAgentPanel({
     image: state.models.image ?? [],
     text: state.models.text ?? [],
   };
+  const targets = studioTargets(project, episode);
   const selected: Record<string, string> = {};
-  for (const [kind, ids] of Object.entries(available)) {
-    const id = selectStudioModel(episode.models?.[kind], ids);
-    if (id) selected[kind] = id;
-  }
+  const mixed = studioModelKinds.filter(kind => {
+    const choices = new Set(targets.map(e => taskModel(e, kind, available[kind], state.directory?.[kind])));
+    if (choices.size === 1) {
+      const [id] = choices;
+      if (id) selected[kind] = id;
+    }
+    return choices.size > 1;
+  });
+  const missing = studioModelKinds.some(kind => selected[kind] && !available[kind].includes(selected[kind]));
+  const needsVariant = studioModelKinds.some(kind => available[kind].length && !selected[kind]);
+  const selectionIssue = !targets.length ? '请先选择本次制作的分集。' : mixed.length ? '所选分集的模型不同，请在模型设置中统一。'
+    : missing ? '原模型或档位已下架，请重新选择。' : needsVariant ? '当前目录仅有特殊档位，请在模型设置中选档。' : '';
   const running = state.execution?.status === 'running' || Boolean(state.submitting);
   const tasks = state.execution?.tasks ?? [];
   const activeTasks = tasks.filter(task => ['queued', 'running'].includes(task.status));
@@ -171,6 +176,7 @@ export default function StudioAgentPanel({
   const cannotSend =
     state.connection !== 'ready' ||
     styleMissing ||
+    Boolean(selectionIssue) ||
     Boolean(state.execution?.supersededBy) ||
     Boolean(state.submitting) ||
     attachmentBusy ||
@@ -263,7 +269,7 @@ export default function StudioAgentPanel({
             <div className="space-y-1">
               <h2 className="text-xs font-semibold">{t('一起完成这一集')}</h2>
               <p className="max-w-[260px] text-[11px] leading-5 text-canvas-text-muted">
-                {t('直接描述想法或修改意见，Agent 会自动衔接当前分集剧本、资产与视频任务。')}
+                {t('描述制作要求，Agent 会按所选分集处理剧本、资产和视频。')}
               </p>
             </div>
             <div className="mt-1 flex flex-wrap justify-center gap-1.5">
@@ -485,10 +491,17 @@ export default function StudioAgentPanel({
 
       {episode.submission && !state.submitting && (
         <div className="flex items-center justify-between gap-2 border-t border-canvas-border bg-canvas-card/40 px-3 py-2 text-xs">
-          <span className="text-canvas-text-secondary">{t('上次提交结果待确认，可原样恢复请求。')}</span>
-          <button type="button" className="ui-btn ui-btn--primary ui-btn--sm shrink-0" onClick={() => void state.run(selected, true)}>
+          <span className="text-canvas-text-secondary">{t(episode.submission.waitingForIdle
+            ? state.armed ? '任务已排队，上一项结束后按提交时的模型执行。' : '本地保存了排队任务，请确认后继续。'
+            : '上次提交结果待确认，可原样恢复请求。')}</span>
+          {episode.submission.waitingForIdle && <button type="button" className="ui-btn ui-btn--sm shrink-0"
+            onClick={() => { const store = useAppStore.getState();
+              const pending = store.studioDraft.projects.find(p => p.id === project.id)?.episodes.find(e => e.id === episode.id)?.submission;
+              if (pending?.waitingForIdle && !store.studioSubmitting[project.id + '/' + episode.id]) store.setStudioSubmission(project.id, episode.id, undefined);
+            }}>{t('取消排队')}</button>}
+          {(!episode.submission.waitingForIdle || !state.armed) && <button type="button" className="ui-btn ui-btn--primary ui-btn--sm shrink-0" onClick={() => void state.run(selected, true)}>
             {t('恢复提交')}
-          </button>
+          </button>}
         </div>
       )}
 
@@ -584,7 +597,7 @@ export default function StudioAgentPanel({
             }}
             onChange={e => state.edit(episode.id, { agentBrief: e.target.value })}
             className="ui-input studio-agent-textarea w-full text-xs leading-5"
-            placeholder={t('输入制作要求，如：先拆解本集分镜脚本（支持粘贴或拖入图片/视频）')}
+            placeholder={t('输入制作要求，如：先拆解分镜脚本（支持粘贴或拖入图片/视频）')}
           />
 
           <div className="mt-1.5 flex items-center justify-between gap-1.5">
@@ -601,18 +614,9 @@ export default function StudioAgentPanel({
                 {attachments.length > 0 && <span className="text-[10px] tabular-nums">{attachments.length}/5</span>}
               </button>
 
-              <button
-                type="button"
-                className={`ui-btn ui-btn--ghost ui-btn--sm min-w-0 px-2 ${modelsOpen ? 'is-active' : ''}`}
-                aria-expanded={modelsOpen}
-                aria-label={t('模型设置')}
-                aria-controls="studio-model-options"
-                onClick={() => setModelsOpen(!modelsOpen)}
-              >
-                <SlidersHorizontal size={12} className="shrink-0" />
-                <span className="max-w-32 truncate text-[11px]">{state.videoSpecs[selected.video]?.display_name || selected.video || selected.text || t('模型设置')}</span>
-                <ChevronDown size={11} className="shrink-0" />
-              </button>
+              {isOpen && <StudioTaskModelSettings key={project.id + '/' + episode.id} project={project} owner={episode}
+                selected={selected} available={available} mixed={mixed}
+                returnToComposer={() => textareaRef.current?.focus({ preventScroll: true })} />}
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
@@ -636,38 +640,13 @@ export default function StudioAgentPanel({
                 }}
               >
                 <Send size={12} />
-                <span>{t(episode.rewriteAnchor ? '改写并发送' : running ? '加入队列' : '发送')}</span>
+                <span>{t(episode.rewriteAnchor ? '改写并发送' : running ? '加入队列' : '发送')}{targets.length > 1 && ' · ' + t('{count} 集', { count: targets.length })}</span>
               </button>
             </div>
           </div>
         </div>
 
-        {modelsOpen && (
-          <div
-            id="studio-model-options"
-            className="ui-scroll mt-2 max-h-[min(50vh,24rem)] space-y-2 overflow-y-auto rounded-lg border border-canvas-border bg-canvas-card/40 p-2.5"
-          >
-            <HuangguaModelRefreshButton />
-            <StudioVideoModelPicker key={episode.id + '/' + (project.generationMode ?? 'storyboard')} scope={{ projectId: project.id, episodeId: episode.id }}
-                ids={available.video} specs={state.videoSpecs} value={selected.video ?? ''} lock={episode.nativeVideoResolution}
-                disabled={running} refreshModels={state.refreshModels}
-                onChange={(id, lock) => state.edit(episode.id, { models: { video: id }, nativeVideoResolution: lock })} />
-            {(['image', 'text'] as const).map(kind => (
-              <label key={kind} className="block text-[11px] text-canvas-text-muted">
-                {t(kind === 'text' ? '文本模型' : '图片模型')}
-                <Select
-                  className="mt-1 w-full"
-                  aria-label={t(kind === 'text' ? '文本模型' : '图片模型')}
-                  placeholder={t('暂无可用模型')}
-                  disabled={running || !available[kind].length}
-                  value={selected[kind] ?? ''}
-                  options={available[kind].map(value => ({ value, label: value }))}
-                  onChange={value => state.edit(episode.id, { models: { [kind]: value } })}
-                />
-              </label>
-            ))}
-          </div>
-        )}
+        {selectionIssue && <p role="status" className="mt-1 text-xs text-canvas-text-secondary">{t(selectionIssue)}</p>}
 
         <p className="mt-1.5 px-0.5 text-[10px] text-canvas-text-muted">
           {t('Ctrl+Enter 快捷发送 · 调用模型按量计费，生成资源自动保存至本地与资源库')}

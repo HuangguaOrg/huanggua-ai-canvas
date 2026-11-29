@@ -45,6 +45,8 @@ os.environ.update({
     "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
 })
 import video_specs
+from model_directory import image_directory
+from task_scope import project_busy, resolve_targets, task_episodes, video_setting
 from shot_media import install_ratio_support, install_frame_ratios
 from media_staging import install_huanggua_staging, wrap_task_executor
 from owned_services import install_owned_services, upstream_route
@@ -93,6 +95,9 @@ account_lock = asyncio.Lock()
 account_checked = 0.0
 account_fingerprint = ""
 models: dict[str, list[str]] = {}
+image_display: dict[str, dict] = {}
+image_directory_owner = None
+image_directory_unavailable = False
 # Historical saved preferences only. Account grants determine the selectable models.
 legacy_media_ids = json.loads(Path(__file__).with_name("legacy-media-model-ids.json").read_text(encoding="utf-8"))
 artifact_paths: dict[tuple[str, str], Path] = {}
@@ -145,7 +150,8 @@ async def checked(client, method, path, payload=None):
     return response.json() if response.content else {}
 
 async def connect_account(*, force=False, selected=None):
-    global account_checked, account_fingerprint, models, model_refs
+    global account_checked, account_fingerprint, models, model_refs, image_display
+    global image_directory_owner, image_directory_unavailable
     async with account_lock:
         if not force and time.monotonic() - account_checked < 40:
             return
@@ -182,12 +188,34 @@ async def connect_account(*, force=False, selected=None):
                     entries = await video_specs.fetch(remote, video, selected)
                 video_specs.describe_legacy(entries, json.loads((ROOT / "huanggua-models.json").read_text(encoding="utf-8"))["models"])
                 services = {**services, "video": {**video, "catalog": entries}}
+            image_service = services.get("image") or {}
+            image_rows = {}
+            next_image_owner, image_unavailable = None, False
+            if image_service.get("status") == "connected":
+                allowed = image_service.get("models")
+                if (image_service.get("base_url") != video_specs.ORIGIN
+                        or not is_account_bound_key("image", image_service.get("api_key"))
+                        or not isinstance(allowed, list) or len(allowed) > 5000
+                        or any(not isinstance(m, str) or not 0 < len(m) <= 300 for m in allowed)):
+                    raise ValueError("studio_account_invalid_response")
+                # A detail lookup only refreshes the video selection, never the image menu.
+                next_image_owner = hashlib.sha256(image_service['api_key'].encode()).digest()
+                old_rows = {m: image_display[m] for m in allowed if m in image_display} if next_image_owner == image_directory_owner else {}
+                if selected is None or next_image_owner != image_directory_owner:
+                    async with httpx.AsyncClient(timeout=8, trust_env=False) as remote:
+                        image_rows = await image_directory(remote, video_specs.ORIGIN, image_service)
+                    if image_rows is None:
+                        image_rows, image_unavailable = old_rows, True
+                else:
+                    image_rows, image_unavailable = old_rows, image_directory_unavailable
             fingerprint = hashlib.sha256(json.dumps(services, sort_keys=True).encode()).hexdigest()
             failure = "studio_model_configuration_failed"
             if fingerprint != account_fingerprint:
                 await configure_models(services)
                 account_fingerprint = fingerprint
             video_specs.catalog = entries
+            image_display = image_rows
+            image_directory_owner, image_directory_unavailable = next_image_owner, image_unavailable
             failure = "studio_execution_failed"
             await app.state.generation_worker.start_authorized()
             account_checked = time.monotonic()
@@ -195,6 +223,8 @@ async def connect_account(*, force=False, selected=None):
             account_checked = 0
             secret_values.clear()
             video_specs.catalog = {}
+            image_display = {}
+            image_directory_owner, image_directory_unavailable = None, False
             models, model_refs = {}, {}
             account_fingerprint = ""
             # Only fixed, nonsecret codes cross the native boundary. Network and
@@ -391,7 +421,8 @@ async def desktop_operation(operation: str, request: Request):
     try:
         if operation == "status":
             await connect_account(force=True)
-            return {"ready": True, "models": models, "videoSpecs": video_specs.catalog, "videoModelsByMode": {
+            return {"ready": True, "models": models, "modelDirectory": {"image": image_display, "video": video_specs.catalog},
+                    "imageDirectoryUnavailable": image_directory_unavailable, "videoSpecs": video_specs.catalog, "videoModelsByMode": {
                 mode: [m['model_id'] for m in compatible_video_models(mode)]
                 for mode in ('storyboard', 'reference_video')
             }}
@@ -465,8 +496,11 @@ async def desktop_operation(operation: str, request: Request):
                     if body.get('action') in {'plan_generate', 'prompts_generate', 'ad_generate', 'reference_generate', 'reference_batch', 'reference_precheck', 'reference_batch_preview', 'shot_precheck', 'shot_generate'}:
                         await ensure_project(name, body)
                 async with local_client() as client:
-                    return await workspace(name, body, client, checked, get_assistant_service(),
-                                           lambda _: read_binding(body['_binding']), lambda _, v: write_binding(body['_binding'], v))
+                    result = await workspace(name, body, client, checked, get_assistant_service(),
+                                             lambda _: read_binding(body['_binding']), lambda _, v: write_binding(body['_binding'], v))
+                    if body.get('action') in ('reference_precheck', 'reference_batch_preview') and isinstance(result, dict):
+                        result.update(reviewedModel=body['models'].get('video'), reviewedResolution=body.get('_video_resolution'))
+                    return result
         binding = read_binding(body['_binding'])
         session_id = binding.get("session_id")
         service = get_assistant_service()
@@ -586,20 +620,24 @@ async def run_episode(name, body):
     if meta and meta.superseded_by and not (binding.get('pending') == client_key and body.get('rewriteAnchor')):
         raise ValueError('studio_session_superseded')
     try:
+        body['_targets'] = task_episodes(body)
         await ensure_project(name, body)
     except ValueError as exc:
         # Only a request that never reached the engine can be safely released.
         # An earlier attempt with this key may already have been accepted.
-        if str(exc) in {'studio_video_model_incompatible', 'studio_model_unavailable', 'studio_style_required', 'studio_video_specs_unavailable', 'studio_video_resolution_conflict'} and not binding.get('pending'):
+        if str(exc) == 'studio_run_models_busy' and not binding.get('pending'):
+            return {'status': 'deferred', 'requestId': client_key}
+        if str(exc) in {'studio_image_directory_unavailable', 'studio_variant_required', 'studio_task_range_invalid', 'studio_video_model_incompatible', 'studio_model_unavailable', 'studio_style_required', 'studio_video_specs_unavailable', 'studio_video_resolution_conflict'} and not binding.get('pending'):
             return {'status': 'rejected', 'error': str(exc), 'requestId': client_key}
         raise
     from conversation_api import describe_local_attachments, load_images
     images = load_images(DATA, binding_key, body.get('attachments', []))
     local_media_note = describe_local_attachments(DATA, binding_key, body.get('attachments', []))
-    content = (f"当前分集正式编号：{body['_episode']}。仅编辑这一集的脚本与时间线，角色、场景、道具为全剧共享。\n"
+    numbers = '、'.join(str(target['_episode']) for target in body['_targets'])
+    content = (f"本次制作的正式分集编号：{numbers}。只编辑上述分集的脚本与时间线，角色、场景、道具为全剧共享。\n"
                "先读取项目内容类型。广告项目沿用广告 brief 到正式脚本的专用流程；以下原创原文路径仅用于短剧。"
                "本地客户端已提供 original-story Skill 与 write-original-story 子智能体。若短剧用户要求从创意写故事/剧本，"
-               "先使用该 Skill 创作并通过 edit_source_text 登记当前集原文，再以 generate_script_plan 拆分镜；"
+               "逐一核对目标分集，先使用该 Skill 创作并通过 edit_source_text 登记对应分集原文，再以 generate_script_plan 拆分镜；"
                "episode_source_missing 不表示不能原创。已有故事、规划或正式脚本请读取后接续，不覆盖或重复创建。\n\n") + local_media_note + content
     if body.get('_video_plan'):
         content = body['_video_plan'] + "\n\n" + content
@@ -625,11 +663,17 @@ def compatible_video_models(mode):
     return sorted(rows, key=lambda row: not row.get('is_default', False))
 
 
-def available_model(saved, allowed):
+def available_model(saved, allowed, directory=None):
     if saved in allowed:
         return saved
     successor = legacy_media_ids.get(saved)
-    return successor if successor in allowed else next(iter(allowed), None)
+    if successor in allowed:
+        return successor
+    directory = directory or {}
+    if saved and any(entry.get('governed') for entry in directory.values()):
+        return None
+    return next((m for m in allowed if not directory.get(m, {}).get('family')
+                 or directory[m]['family'].get('recommended')), None)
 
 
 async def ensure_project(name, body):
@@ -640,23 +684,31 @@ async def ensure_project(name, body):
         raise ValueError('studio_invalid_request')
     mode = body.get('generationMode', 'storyboard')
     action = body.get('action')
+    targets = body.get('_targets') or [body]
+    frozen = body.get('targets') is not None and '_targets' in body
+    explicit = body.get('explicitModels') or {}
+    if not isinstance(explicit, dict):
+        raise ValueError('studio_invalid_request')
     shot = action in {'shot_precheck', 'shot_generate'}
     image_shot = shot and (body.get('data') or {}).get('kind') == 'image'
+    if image_directory_unavailable and (image_shot or (frozen and selection.get('image'))) and selection.get('image') not in image_display:
+        raise ValueError('studio_image_directory_unavailable')
     needs_video = (shot and not image_shot) or action in {
         'plan_generate', 'reference_precheck', 'reference_generate', 'reference_batch_preview', 'reference_batch',
     }
     compatible = compatible_video_models(mode)
-    requested_video = available_model(selection.get('video'), [m['model_id'] for m in compatible])
+    requested_video = available_model(selection.get('video'), [m['model_id'] for m in compatible], video_specs.catalog)
+    if frozen and compatible and not requested_video and not selection.get('video'):
+        raise ValueError('studio_variant_required')
     sending_video = needs_video and action in {'shot_generate', 'reference_generate', 'reference_batch'}
-    if sending_video and selection.get('video') and selection['video'] != requested_video:
+    if (sending_video or frozen or (needs_video and explicit.get('video'))) and selection.get('video') and selection['video'] != requested_video:
         # The submitted model must still match the one the user just reviewed.
         raise ValueError('studio_model_unavailable')
-    if requested_video and needs_video:
+    if requested_video and (needs_video or frozen):
         await connect_account(force=True, selected=requested_video)
         compatible = compatible_video_models(mode)
     spec = video_specs.catalog.get(requested_video or selection.get('video'))
     chosen = next((m for m in compatible if m['model_id'] == requested_video), None)
-    lock = body.get('nativeVideoResolution')
     video_error = None
     if not chosen:
         if spec and spec.get('spec_status') == 'unknown':
@@ -665,27 +717,38 @@ async def ensure_project(name, body):
             video_error = 'studio_model_unavailable'
         else:
             video_error = 'studio_video_model_incompatible'
-    elif lock and spec and lock not in spec.get('seconds_by_resolution', {}):
-        video_error = 'studio_video_resolution_conflict'
-    if needs_video and video_error:
-        raise ValueError(video_error)
-    size = None
-    if chosen and not video_error and spec and spec.get('spec_status') == 'available':
-        size = video_specs.resolution(spec, lock)
-        seconds = spec['seconds_by_resolution'][size]
-        body['_video_model'] = requested_video
-        body['_video_plan'] = f"本集视频使用 {requested_video}，素材分辨率 {size}。请按剧情逐镜选择时长，可用秒数为 {seconds}。"
-    elif chosen and not video_error and spec and spec.get('spec_status') == 'legacy':
-        size = lock or spec.get('default_resolution')
-    resolved = {kind: available_model(selection.get(kind), ids) for kind, ids in models.items() if kind != 'video' and ids}
+    resolved = {kind: pick for kind, ids in models.items() if kind != 'video' and ids
+                and (pick := available_model(selection.get(kind), ids, image_display if kind == 'image' else None))}
+    if frozen and models.get('image') and not resolved.get('image') and not selection.get('image'):
+        raise ValueError('studio_variant_required')
+    if frozen and any(selection.get(k) and selection[k] != resolved.get(k) for k in ('image', 'text')):
+        raise ValueError('studio_model_unavailable')
     if image_shot and ('image' not in resolved or (
-        action == 'shot_generate' and selection.get('image') and selection['image'] != resolved['image']
+        (action == 'shot_generate' or explicit.get('image')) and selection.get('image') and selection['image'] != resolved['image']
     )):
         raise ValueError('studio_model_unavailable')
     if chosen and not video_error:
         resolved['video'] = chosen['model_id']
     body['models'] = resolved
     selected_refs = {kind: model_refs[kind][value] for kind, value in resolved.items()}
+    settings = [video_setting(target, chosen, spec, selected_refs.get('video'), video_error) for target in targets]
+    if len(settings) == 1 and settings[0]:
+        body['_video_resolution'] = settings[0].get('resolution')
+    if action in ('shot_generate', 'reference_generate', 'reference_batch'):
+        review = body.get('data') or {}
+        expected = review.get('reviewedModel')
+        if expected and (resolved.get('image' if image_shot else 'video') != expected or (
+                not image_shot and body.get('_video_resolution') and review.get('reviewedResolution')
+                and body['_video_resolution'] != review['reviewedResolution'])):
+            raise ValueError('studio_model_review_changed')
+    for entry in settings:
+        if entry and 'unavailable' in entry and (needs_video or (frozen and selection.get('video'))):
+            raise ValueError(entry['unavailable'])
+    if all(setting and 'unavailable' in setting for setting in settings):
+        resolved.pop('video', None)
+        selected_refs.pop('video', None)
+    if 'video' in selected_refs and chosen and spec and spec.get('spec_status') == 'available':
+        body['_video_model'] = requested_video
     config = {"default_text_backend":selected_refs["text"], "text_backend_simple":selected_refs["text"], "text_backend_complex":selected_refs["text"]}
     if "image" in selected_refs:
         config.update(default_image_backend=selected_refs["image"], image_provider_t2i=selected_refs["image"], image_provider_i2i=selected_refs["image"])
@@ -699,6 +762,8 @@ async def ensure_project(name, body):
     from shot_media import CUSTOM_RESOLUTION_FIELD, is_valid_studio_ratio, normalize_custom_resolution
     init_ratio = body.get('aspectRatio') if is_valid_studio_ratio(body.get('aspectRatio')) else None
     async with local_client() as client:
+        if frozen:
+            resolve_targets(DATA, DataRootLayout.current().projects_dir, name, targets)
         existing = await client.get(f"projects/{name}")
         if existing.status_code == 404:
             content, generation = body.get('contentMode', 'drama'), body.get('generationMode', 'storyboard')
@@ -724,30 +789,49 @@ async def ensure_project(name, body):
             raise ValueError("studio_project_unavailable")
         else:
             current_proj = (existing.json() or {}).get("project") or {}
+            previous = current_proj.get('desktop_episode_video', {})
+            changes = any(current_proj.get(k) != v for k, v in config.items()) or any(
+                previous.get(str(target['_episode'])) != setting for target, setting in zip(targets, settings))
+            changes |= bool(current_proj.get('desktop_image_unavailable')) != ('image' not in selected_refs)
+            if len(settings) == 1 and settings[0] and settings[0].get('resolution'):
+                row = settings[0]
+                changes |= current_proj.get('model_settings', {}).get(row['ref'], {}).get('resolution') != row['resolution']
+            if changes and project_busy(get_assistant_service(), name):
+                # Opening another editor must not reconfigure a running Harness turn.
+                if action == 'initialize':
+                    from project_scope import ensure_episode
+                    await ensure_episode(body, client, checked)
+                    return
+                raise ValueError('studio_run_models_busy')
             has_style = bool(current_proj.get("style_template_id") or (current_proj.get("style") or "").strip() or current_proj.get("style_image"))
             patch_body = {**config, **({"style_template_id": style_tpl} if (not has_style and style_tpl) else {})}
             await checked(client, "PATCH", f"projects/{name}", patch_body)
         from project_scope import ensure_episode
-        await ensure_episode(body, client, checked)
-        if video_error or (chosen and (size or (spec and spec.get('spec_status') == 'legacy'))):
-            from lib.infra.async_thread import run_sync_transaction
-            from lib.project.project_manager import get_project_manager
-            pm = get_project_manager()
-            def save_video_selection(project):
-                entries = project.setdefault('desktop_episode_video', {})
-                if video_error:
-                    # Chat is available; any *new* video task from the Agent must stop before submission.
-                    entries[str(body['_episode'])] = {'unavailable': video_error}
-                    return
-                if not size:
-                    entries.pop(str(body['_episode']), None)
-                    return
-                ref = selected_refs['video']
-                project.setdefault('model_settings', {}).setdefault(ref, {})['resolution'] = size
-                entries[str(body['_episode'])] = {
-                    'ref': ref, 'resolution': size, 'managed': spec['spec_status'] == 'available',
-                }
-            await run_sync_transaction(lambda: pm.update_project(name, save_video_selection))
+        for target in targets:
+            await ensure_episode(target, client, checked)
+        from lib.infra.async_thread import run_sync_transaction
+        from lib.project.project_manager import get_project_manager
+        pm = get_project_manager()
+        def save_video_selection(project):
+            entries = project.setdefault('desktop_episode_video', {})
+            if 'image' in selected_refs:
+                project.pop('desktop_image_unavailable', None)
+            else:
+                project['desktop_image_unavailable'] = True
+            for target, setting in zip(targets, settings):
+                number = str(target['_episode'])
+                if setting:
+                    entries[number] = setting
+                else:
+                    entries.pop(number, None)
+            if len(settings) == 1 and settings[0] and 'resolution' in settings[0]:
+                row = settings[0]
+                project.setdefault('model_settings', {}).setdefault(row['ref'], {})['resolution'] = row['resolution']
+        await run_sync_transaction(lambda: pm.update_project(name, save_video_selection))
+        if body.get('_video_model'):
+            body['_video_plan'] = '\n'.join(
+                f"第 {target['_episode']} 集使用 {requested_video}，素材分辨率 {setting['resolution']}。请按剧情逐镜选择时长，可用秒数为 {spec['seconds_by_resolution'][setting['resolution']]}。"
+                for target, setting in zip(targets, settings) if setting and setting.get('managed'))
     if body.get("action") != "initialize":
         from lib.project.project_manager import get_project_manager
         from lib.infra.async_thread import run_sync_transaction

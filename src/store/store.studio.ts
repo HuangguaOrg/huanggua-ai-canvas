@@ -1,6 +1,6 @@
 import type { StateCreator } from 'zustand';
 import type { AppState } from './useAppStore';
-import type { StudioDraftDocument, StudioEpisode, StudioStage } from '../types/studio';
+import type { StudioDraftDocument, StudioEpisode, StudioModelKind, StudioStage } from '../types/studio';
 import { readStudioDrafts, writeStudioDrafts } from '../services/studioDraftRepository';
 import { reconcileStudioDraftModels } from '../services/studioModelSelection';
 import { studioWorkspace } from '../services/studioWorkspaceService';
@@ -18,7 +18,9 @@ export interface StudioSlice {
   deleteStudioProject: (id: string) => Promise<boolean>;
   addStudioEpisode: (name: string) => void;
   selectStudioEpisode: (id: string) => void;
-  editStudioEpisode: (id: string, patch: Partial<Pick<StudioEpisode, 'name' | 'script' | 'agentBrief' | 'shots' | 'models' | 'nativeVideoResolution' | 'rewriteAnchor'>>) => void;
+  editStudioEpisode: (id: string, patch: Partial<Pick<StudioEpisode, 'name' | 'script' | 'agentBrief' | 'shots' | 'models' | 'nativeVideoResolution' | 'rewriteAnchor' | 'targetEpisodeIds'>>) => void;
+  setStudioTaskModel: (projectId: string, targetIds: string[], kind: StudioModelKind, model: string,
+    locks?: Record<string, string | null>) => void;
   setStudioProjectStyleTemplate: (projectId: string, styleTemplateId: string | null) => void;
   setStudioProjectRatio: (projectId: string, aspectRatio: string, customResolution: string | null) => void;
 }
@@ -39,8 +41,9 @@ export const createStudioSlice: StateCreator<AppState, [], [], StudioSlice> = (s
       try {
         const saved = await readStudioDrafts();
         const state = get();
+        const forReconciliation = state.studioImageDirectoryUnavailable ? { ...state.studioModels, image: [] } : state.studioModels;
         const studioDraft = state.studioConnection === 'ready'
-          ? reconcileStudioDraftModels(saved, state.studioModels, state.studioVideoModelsByMode) : saved;
+          ? reconcileStudioDraftModels(saved, forReconciliation, state.studioVideoModelsByMode, state.studioModelDirectory) : saved;
         set({ studioDraft, studioLoad: 'ready' });
         if (studioDraft !== saved) await get().saveStudio();
       }
@@ -136,6 +139,16 @@ export const createStudioSlice: StateCreator<AppState, [], [], StudioSlice> = (s
     selectStudioEpisode: (id) => {
       const d = get().studioDraft;
       if (d.projects.find(p => p.id === d.projectId)?.episodes.some(e => e.id === id)) change({ ...d, episodeId: id });
+    },
+    setStudioTaskModel: (projectId, targetIds, kind, model, locks = {}) => {
+      const draft = get().studioDraft;
+      const targets = new Set(targetIds);
+      change({ ...draft, projects: draft.projects.map(p => p.id !== projectId ? p : {
+        ...p, updatedAt: Date.now(), episodes: p.episodes.map(e => !targets.has(e.id) ? e : {
+          ...e, models: { ...e.models, [kind]: model }, pickedModels: { ...e.pickedModels, [kind]: model },
+          ...(kind === 'video' && Object.prototype.hasOwnProperty.call(locks, e.id) ? { nativeVideoResolution: locks[e.id] ?? undefined } : {}),
+        }),
+      }) });
     },
     editStudioEpisode: (id, patch) => {
       const d = get().studioDraft;

@@ -49,6 +49,25 @@ describe('ArcReel execution delivery', () => {
     expect(requests[1][1].payload.requestId).toBe(id);
     expect(requests[1][1].payload.sourceText).toBe('script');
   });
+  it('restores the submitted episode range, effective resolution and model IDs after further edits', async () => {
+    const project = mocks.state.studioDraft.projects[0];
+    const owner = project.episodes[0];
+    const other = { ...owner, id: 'second', name: 'EP02', script: 'second draft', nativeVideoResolution: '1080p' };
+    const third = { ...other, id: 'third', name: 'EP03', nativeVideoResolution: undefined };
+    project.episodes.push(other, third);
+    owner.targetEpisodeIds = ['second', 'third'];
+    mocks.state.studioVideoSpecs = { old: { id: 'old', display_name: 'Old', spec_status: 'available', default_resolution: '768p' } };
+    mocks.invoke.mockRejectedValueOnce('studio_connection_lost');
+    await expect(submitStudio('project', 'episode', { video: 'old', image: 'original' })).rejects.toBe('studio_connection_lost');
+    owner.targetEpisodeIds = ['episode'];
+    other.nativeVideoResolution = '480p';
+    await submitStudio('project', 'episode', { video: 'different', image: 'new' }, true);
+    const runs = mocks.invoke.mock.calls.filter(([, args]) => args.operation === 'run').map(([, args]) => args.payload);
+    expect(runs[1].requestId).toBe(runs[0].requestId);
+    expect(runs[1].targets).toEqual(runs[0].targets);
+    expect(runs[1]).toMatchObject({ sourceText: '', models: { video: 'old', image: 'original' },
+      targets: [{ id: 'second', resolvedVideoResolution: '1080p' }, { id: 'third', resolvedVideoResolution: '768p' }] });
+  });
   it('releases a definitively rejected old request without losing text or attachments', async () => {
     const episode = mocks.state.studioDraft.projects[0].episodes[0];
     episode.attachments = [{ id: 'image', name: 'ref.png' }];
