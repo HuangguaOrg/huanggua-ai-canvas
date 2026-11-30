@@ -1,6 +1,6 @@
 """Account text models use Huanggua's shared Messages API, without brand filters.
 
-Keep the SDK's text, images, thinking and tool exchanges in their native format.
+Keep the SDK's text, images and tool exchanges in their native format.
 The gateway adapts the wire protocol for each model; generation is never retried.
 """
 import hmac
@@ -16,6 +16,97 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 router = APIRouter()
 UPSTREAM = "https://huanggua.my/v1/messages"
+
+_THINKING_FIELDS = {"thinking": "signature", "redacted_thinking": "data"}
+
+
+async def stored_replay_blocks(project_name, session_id):
+    from lib.agent.agent_session_store import make_project_key
+    from lib.db.engine import async_session_factory
+    from lib.project.project_manager import get_project_manager
+    from sqlalchemy import text
+
+    project_key = make_project_key(get_project_manager().get_project_path(project_name))
+    # Rewriting a failed input forks just before the error. Follow the SDK
+    # lineage so its recovery also works after an edit or a desktop restart.
+    # Healthy forks have no rejection and keep all of their signed history.
+    query = text("""
+        WITH RECURSIVE lineage(id) AS (
+            SELECT sdk_session_id FROM agent_sessions
+            WHERE project_name = :name AND sdk_session_id = :session
+            UNION
+            SELECT s.fork_parent_session_id FROM agent_sessions s JOIN lineage ON s.sdk_session_id = lineage.id
+            WHERE s.project_name = :name AND s.fork_parent_session_id IS NOT NULL
+        ), rejection AS (
+            SELECT e.session_id, max(e.seq) AS seq
+            FROM lineage JOIN agent_session_entries e ON e.session_id = lineage.id
+            WHERE e.project_key = :project AND e.subpath = '' AND e.entry_type = 'assistant'
+              AND json_extract(payload, '$.isApiErrorMessage') = 1
+              AND json_extract(payload, '$.message.model') = '<synthetic>'
+              AND instr(lower(json_extract(payload, '$.message.content[0].text')),
+                        'invalid `signature` in `thinking` block') > 0
+            GROUP BY e.session_id
+        )
+        SELECT json_extract(block.value, '$.type'), coalesce(CASE json_extract(block.value, '$.type')
+                   WHEN 'thinking' THEN json_extract(block.value, '$.signature')
+                   WHEN 'redacted_thinking' THEN json_extract(block.value, '$.data')
+               END, '')
+        FROM rejection JOIN agent_session_entries e ON e.session_id = rejection.session_id AND e.seq < rejection.seq
+        JOIN json_each(e.payload, '$.message.content') AS block
+        WHERE e.project_key = :project AND e.subpath = '' AND e.entry_type = 'assistant'
+          AND block.type = 'object' AND json_extract(block.value, '$.type') IN ('thinking', 'redacted_thinking')
+    """)
+    async with async_session_factory() as session:
+        rows = await session.execute(query, {"project": project_key, "name": project_name, "session": session_id})
+        return set(rows.tuples())
+
+
+def thinking_id(block):
+    kind = block.get("type") if isinstance(block, dict) else None
+    if isinstance(kind, str) and kind in _THINKING_FIELDS:
+        value = block.get(_THINKING_FIELDS[kind]) or ""
+        if isinstance(value, str):
+            return kind, value
+    return None
+
+
+async def recover_history(messages, project_name, session_id):
+    if not session_id:
+        return messages
+    # A tool result can share a user message with text/images. Its assistant
+    # thinking is still part of the active tool round, even across system notices.
+    boundary = 0
+    pending_tools = set()
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict):
+            return messages
+        content = message.get("content")
+        blocks = content if isinstance(content, list) else []
+        if message.get("role") == "assistant":
+            pending_tools.update(b["id"] for b in blocks if isinstance(b, dict)
+                                 and b.get("type") == "tool_use" and isinstance(b.get("id"), str))
+        elif message.get("role") == "user":
+            results = [b.get("tool_use_id") for b in blocks if isinstance(b, dict) and b.get("type") == "tool_result"]
+            if results:
+                pending_tools.difference_update(r for r in results if isinstance(r, str))
+            elif content and not pending_tools:
+                boundary = index
+
+    recovered = []
+    stored = None
+    for message in messages[:boundary]:
+        content = message.get("content")
+        if message.get("role") == "assistant" and isinstance(content, list) and any(map(thinking_id, content)):
+            if stored is None:
+                stored = await stored_replay_blocks(project_name, session_id)
+                if not stored:
+                    return messages
+            kept = [block for block in content if thinking_id(block) not in stored]
+            if not kept:
+                continue
+            message = {**message, "content": kept}
+        recovered.append(message)
+    return recovered + messages[boundary:] if stored else messages
 
 
 def messages_request(body):
@@ -85,6 +176,8 @@ async def messages(request: Request, project_name: str | None = None):
             if not hmac.compare_digest(key, selected.api_key):
                 return error("项目凭据已更新，请重新连接 Agent。", 401)
             body["model"] = selected.model
+            body["messages"] = await recover_history(body["messages"], project_name,
+                                                     request.headers.get("x-claude-code-session-id"))
         if not isinstance(body.get("model"), str) or not body["model"]:
             return error("请选择文本模型。", 400)
         identity = f"Runtime API model selection: {body['model']}. Report this API identifier when asked. The provider's underlying implementation is not independently verified."

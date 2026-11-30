@@ -1,7 +1,9 @@
 """Offline HTTP contract tests; run with the bundled Studio Python."""
 import asyncio
+import copy
 import importlib.util
 import json
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -15,7 +17,7 @@ if HAS_HTTP:
 
 @unittest.skipUnless(HAS_HTTP, 'Use the bundled Studio Python with HTTP dependencies')
 class TextGatewayTest(unittest.IsolatedAsyncioTestCase):
-    async def call_gateway(self, body, upstream, *, key='fixture-key', peer='127.0.0.1', origin=None):
+    async def call_gateway(self, body, upstream, *, key='fixture-key', peer='127.0.0.1', origin=None, session_id=None):
         app = FastAPI()
         app.include_router(gateway.router, prefix='/huanggua-agent')
         client_type = httpx.AsyncClient
@@ -27,6 +29,8 @@ class TextGatewayTest(unittest.IsolatedAsyncioTestCase):
 
         selected = SimpleNamespace(model=body.pop('_selected', 'deepseek-v4.1-flash'), api_key='fixture-key')
         headers = {'x-api-key': key}
+        if session_id is not None:
+            headers['x-claude-code-session-id'] = session_id
         if origin:
             headers['origin'] = origin
         async with client_type(transport=httpx.ASGITransport(app, client=(peer, 1234)), base_url='http://test') as local:
@@ -84,6 +88,98 @@ class TextGatewayTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.text, stream)
                 self.assertEqual(len(requests), 1)
                 self.assertEqual(clients, [{'timeout': None, 'trust_env': False, 'follow_redirects': False}])
+
+    async def test_resume_keeps_pending_tool_round_and_user_visible_history(self):
+        old = {'type': 'thinking', 'signature': 'old', 'thinking': 'fixture'}
+        redacted = {'type': 'redacted_thinking', 'data': 'opaque'}
+        fresh = {**old, 'signature': 'new'}
+        text = {'type': 'text', 'text': 'answer'}
+        tool = {'type': 'tool_use', 'id': 't1', 'name': 'read', 'input': {}}
+        result = {'type': 'tool_result', 'tool_use_id': 't1', 'content': 'ok'}
+        messages = [
+            {'role': 'user', 'content': 'first'},
+            {'role': 'assistant', 'content': [old, redacted, tool]},
+            {'role': 'user', 'content': [result]},
+            {'role': 'assistant', 'content': [old]},
+            {'role': 'assistant', 'content': [fresh, text]},
+            {'role': 'user', 'content': 'continue'},
+            {'role': 'assistant', 'content': [redacted, {**tool, 'id': 't2'}, {**tool, 'id': 't3'}]},
+            {'role': 'user', 'content': [{**result, 'tool_use_id': 't2'}, text]},
+            {'role': 'system', 'content': 'notice'},
+            {'role': 'user', 'content': 'queued input'},
+            {'role': 'user', 'content': [{**result, 'tool_use_id': 't3'}]},
+        ]
+        original = copy.deepcopy(messages)
+        sent = []
+
+        def upstream(request):
+            self.assertNotIn('x-claude-code-session-id', request.headers)
+            sent.append(json.loads(request.content)['messages'])
+            return httpx.Response(200, json={'type': 'message', 'content': [text]})
+
+        lookup = AsyncMock(return_value={('thinking', 'old'), ('redacted_thinking', 'opaque')})
+        with patch.object(gateway, 'stored_replay_blocks', lookup):
+            reply, _ = await self.call_gateway({'messages': messages}, upstream, session_id='fixture-session')
+            self.assertEqual(reply.status_code, 200)
+            lookup.assert_awaited_once_with('test', 'fixture-session')
+            self.assertEqual(sent, [[messages[0], {'role': 'assistant', 'content': [tool]}, messages[2], *messages[4:]]])
+            self.assertEqual(messages, original)
+            denied, _ = await self.call_gateway({'messages': messages}, upstream, key='wrong', session_id='fixture-session')
+            self.assertEqual(denied.status_code, 401)
+            self.assertEqual(len(sent), 1)
+            lookup.assert_awaited_once()
+
+    async def test_recovery_scope_in_desktop_transcript(self):
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+        engine = create_async_engine('sqlite+aiosqlite://')
+        self.addAsyncCleanup(engine.dispose)
+        project = SimpleNamespace(get_project_path=lambda name: name)
+        modules = {
+            'lib.agent.agent_session_store': SimpleNamespace(make_project_key=str),
+            'lib.db.engine': SimpleNamespace(async_session_factory=async_sessionmaker(engine)),
+            'lib.project.project_manager': SimpleNamespace(get_project_manager=lambda: project),
+        }
+
+        def thought(value, **flags):
+            return {**flags, 'message': {'content': [{'type': 'thinking', 'signature': value}]}}
+
+        rejection = 'API Error: messages.35.content.0: Invalid `signature` in `thinking` block'
+        notice = {'message': {'model': '<synthetic>', 'content': [{'type': 'text', 'text': rejection}]}}
+        rows = [
+            ('A', 'edited', '', 1, 'assistant', thought('before', forkedFrom={'sessionId': 'errored'})),
+            ('A', 'edited', '', 2, 'assistant', thought('valid')),
+            ('A', 'edited', '', 3, 'assistant', notice),
+            ('A', 'edited', '', 4, 'user', {**notice, 'isApiErrorMessage': True}),
+            ('A', 'errored', '', 1, 'assistant', thought('before')),
+            ('A', 'errored', '', 2, 'assistant', {**notice, 'isApiErrorMessage': True}),
+            ('A', 'errored', '', 3, 'assistant', thought('after')),
+            ('B', 'edited', '', 1, 'assistant', thought('other-project', forkedFrom={})),
+            ('A', 'edited', 'subagents/agent-1', 1, 'assistant', thought('other-agent', forkedFrom={})),
+        ]
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql('CREATE TABLE agent_sessions '
+                                       '(project_name TEXT, sdk_session_id TEXT UNIQUE, fork_parent_session_id TEXT)')
+            await conn.exec_driver_sql('INSERT INTO agent_sessions VALUES (?,?,?)', [
+                ('A', 'errored', None), ('A', 'edited', 'errored'), ('A', 'edited-again', 'edited'),
+                ('A', 'clean', None), ('A', 'clean-fork', 'clean'), ('B', 'other', None),
+            ])
+            await conn.exec_driver_sql('CREATE TABLE agent_session_entries '
+                                       '(project_key TEXT, session_id TEXT, subpath TEXT, seq INTEGER, entry_type TEXT, payload JSON)')
+            rows.extend([
+                ('A', 'clean-fork', '', 1, 'assistant', thought('healthy', forkedFrom={'sessionId': 'clean'})),
+                ('A', 'clean-fork', '', 2, 'assistant', notice),
+                ('A', 'clean-fork', '', 3, 'user', {**notice, 'isApiErrorMessage': True}),
+                ('A', 'errored', 'subagents/agent-1', 0, 'assistant', thought('subagent')),
+                ('B', 'errored', '', 0, 'assistant', thought('other-account')),
+            ])
+            await conn.exec_driver_sql('INSERT INTO agent_session_entries VALUES (?,?,?,?,?,?)',
+                                       [(*r[:-1], json.dumps(r[-1])) for r in rows])
+        with patch.dict(sys.modules, modules):
+            self.assertEqual(await gateway.stored_replay_blocks('A', 'errored'), {('thinking', 'before')})
+            self.assertEqual(await gateway.stored_replay_blocks('A', 'edited-again'), {('thinking', 'before')})
+            self.assertEqual(await gateway.stored_replay_blocks('A', 'clean-fork'), set())
+            self.assertEqual(await gateway.stored_replay_blocks('B', 'edited'), set())
 
     async def test_credentials_origin_and_peer_are_checked_before_upstream(self):
         for options in ({'key': 'stale'}, {'key': ''}, {'origin': 'https://untrusted.test'}, {'peer': '192.0.2.1'}):
