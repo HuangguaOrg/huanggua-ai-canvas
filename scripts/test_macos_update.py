@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -8,6 +9,7 @@ import runpy
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("macos_update", Path(__file__).with_name("build-macos-update.py"))
@@ -17,13 +19,14 @@ spec.loader.exec_module(module)
 
 
 class MacUpdateTests(unittest.TestCase):
-    def archive(self, folder, version="0.11.11"):
+    def archive(self, folder, version="0.11.11", resources=None):
         archive = folder / "app.tar.gz"
         with tarfile.open(archive, "w:gz") as tar:
             for name, data in {
                 "App.app/Contents/Info.plist": plistlib.dumps({"CFBundleShortVersionString": version,
                                                              "CFBundleIdentifier": "com.huanggua.canvas"}),
                 "App.app/Contents/MacOS/HuangGuaAI": b"fixture executable",
+                **{f"App.app/Contents/Resources/{k}": v for k, v in (resources or {}).items()},
                 "App.app/Contents/_CodeSignature/CodeResources": b"fixture code signature",
             }.items():
                 entry = tarfile.TarInfo(name); entry.size = len(data)
@@ -57,6 +60,75 @@ class MacUpdateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 publisher["macos_update_files"](folder / "out", "0.11.11", publisher["DEFAULT_REPO"])
 
+
+    def test_mac_resource_layout_is_reproducible_and_windows_keeps_its_archive(self):
+        pack = runpy.run_path(str(Path(__file__).with_name("pack-studio-runtime.py")))["main"]
+        entries = {"engine/a.py": b"engine", "python/bin/pip": b"launcher",
+                   "python/lib/a": b"deps", "python/lib/pkg.dist-info/RECORD": b"metadata"}
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            stage = folder / "stage"
+            sidecar, archive = folder / "sidecar.json", folder / "archive.zip"
+            for name, data in entries.items():
+                source = stage / name
+                source.parent.mkdir(exist_ok=True, parents=True)
+                source.write_bytes(data)
+            with patch.dict(pack.__globals__, {"STAGED":stage, "SIDECAR":sidecar, "ARCHIVE":archive}):
+                for os_name in ("windows-x86_64", "darwin-aarch64"):
+                    manifest = {"schemaVersion": 1, "platform": os_name,
+                                "files": {name: hashlib.sha256(data).hexdigest() for name, data in entries.items()}}
+                    (stage / "manifest.json").write_text(json.dumps(manifest))
+                    pack()
+                    metadata = json.loads(sidecar.read_text())
+                    with zipfile.ZipFile(archive) as z:
+                        if os_name.startswith("windows"):
+                            self.assertEqual(z.namelist(), ["manifest.json", *sorted(entries)])
+                            self.assertNotIn("layout", metadata)
+                        else:
+                            self.assertEqual(z.namelist(), ["manifest.json", "python/lib/a", "engine/a.py",
+                                                             "python/bin/pip", "python/lib/pkg.dist-info/RECORD"])
+                            self.assertEqual(metadata["layout"], "macos-update-v1")
+                        self.assertEqual({n: z.read(n) for n in entries}, entries)
+                    first = archive.read_bytes()
+                    sidecar.unlink()
+                    pack()
+                    self.assertEqual(archive.read_bytes(), first)
+
+    def test_incremental_and_legacy_readers_share_one_signed_gzip(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            studio = io.BytesIO()
+            with zipfile.ZipFile(studio, "w") as package:
+                package.writestr("manifest.json", b"new manifest")
+                package.writestr("python/a", b"unchanged" * 6000)
+                package.writestr("python/b", b"x" * 25000)
+            resources = {"huanggua-studio.zip": studio.getvalue(), "director-desk.tar.gz": b"director" * 1000}
+            archive = self.archive(folder, resources=resources)
+            def signer(path):
+                path.with_name(path.name + ".sig").write_text("test-signature")
+                return "test-signature"
+            destination = folder / "out"
+            index = module.build(archive, destination, "0.11.11", "darwin-aarch64", signer, 32768)
+            chunks = [(destination / p["url"].split("/")[-1]).read_bytes() for p in index["parts"]]
+            expected = gzip.decompress(archive.read_bytes())
+            self.assertEqual(gzip.decompress(b"".join(chunks)), expected)
+            self.assertEqual(chunks[0][12:14], b"HG")
+            plan = json.loads(chunks[0][16:])
+            self.assertEqual(plan["tarSha256"], hashlib.sha256(expected).hexdigest())
+            offset = 0
+            for span in plan["segments"]:
+                data = expected[offset:offset + span["bytes"]]
+                self.assertEqual(hashlib.sha256(data).hexdigest(), span["sha256"])
+                if "resource" in span:
+                    src = resources[span["resource"]]
+                    self.assertEqual(src[span["offset"]:span["offset"] + len(data)], data)
+                offset += len(data)
+            self.assertEqual(offset, len(expected))
+            self.assertTrue(any(s.get("entry") == "python/a" for s in plan["segments"]))
+            self.assertTrue(any(s.get("skip", 0) > 0 for s in plan["segments"]))
+            self.assertTrue(any(s.get("resource") == "director-desk.tar.gz" for s in plan["segments"]))
+            _, files = publisher["macos_update_files"](destination, "0.11.11", publisher["DEFAULT_REPO"])
+            self.assertEqual(len(files), len(chunks) + 2)
 
     def test_resumes_only_identical_remote_files_and_never_publishes_failed_uploads(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -60,6 +60,8 @@ mod github_fallback;
 mod app_update;
 #[cfg(any(target_os = "macos", test))]
 mod app_update_multipart;
+#[cfg(any(target_os = "macos", test))]
+mod app_update_incremental;
 #[path = "files/thumbnail_cache.rs"]
 mod thumbnail_cache;
 #[path = "files/theme_assets.rs"]

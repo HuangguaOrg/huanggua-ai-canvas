@@ -161,7 +161,8 @@ describe('downloadAndInstallUpdate', () => {
 
   it('累计原生分块字节，并区分下载、安装与重启阶段', async () => {
     const snapshots: AppUpdateProgress[] = [];
-    mocks.downloadAndInstall.mockImplementation(async (onEvent: (event: DownloadEvent) => void) => {
+    mocks.downloadAndInstall.mockImplementation(async (onEvent: (event: DownloadEvent | { event: 'CheckingLocal' }) => void) => {
+      onEvent({ event: 'CheckingLocal' });
       onEvent({ event: 'Started', data: { contentLength: 1000 } });
       onEvent({ event: 'Progress', data: { chunkLength: 250 } });
       onEvent({ event: 'Progress', data: { chunkLength: 750 } });
@@ -171,7 +172,8 @@ describe('downloadAndInstallUpdate', () => {
 
     await expect(downloadAndInstallUpdate((progress) => snapshots.push(progress))).resolves.toBe(true);
 
-    expect(snapshots).toContainEqual(expect.objectContaining({ phase: 'downloading', downloadedBytes: 250, totalBytes: 1000 }));
+    expect(snapshots).toContainEqual(expect.objectContaining({ message: '正在检查可复用的本地文件…' }));
+    expect(snapshots).toContainEqual(expect.objectContaining({ phase: 'downloading', message: '正在下载更新...', downloadedBytes: 250, totalBytes: 1000 }));
     expect(snapshots).toContainEqual(expect.objectContaining({ phase: 'installing', downloadedBytes: 1000, totalBytes: 1000 }));
     expect(snapshots.slice(-2).map(({ phase }) => phase)).toEqual(['restarting', 'complete']);
   });
