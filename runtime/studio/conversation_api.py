@@ -386,6 +386,10 @@ def agent_failure_message(failure: object, secrets: tuple[str, ...] = ()) -> str
         except (ValueError, RecursionError):
             pass
     codes = [code.lower() for code in codes if isinstance(code, str)]
+    if re.search(r'messages\.\d+\.content\.\d+: invalid `signature` in `thinking` block', message, re.IGNORECASE):
+        notice = '文本模型未能验证一段旧对话。请核对制作进度后，在原会话重新发送这条消息。'
+        receipt = re.search(r'\(request id: (\d{14}[A-Za-z0-9]{6,60})\)', message, re.IGNORECASE)
+        return notice + (f' 请求编号 {_redact_text(receipt[1], secrets)}。' if receipt else '')
     limits = {
         'error_max_turns': '本轮执行已达到轮次上限。',
         'error_max_budget_usd': '本轮执行已达到费用上限。',

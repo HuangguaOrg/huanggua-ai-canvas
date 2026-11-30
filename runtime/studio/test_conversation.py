@@ -155,6 +155,15 @@ class FailurePresentationTest(unittest.TestCase):
         self.assertTrue(result[0]['content'][0]['is_error'])
         return result[0]['content'][0]['text']
 
+    def test_history_rejection_retains_receipt_and_explains_how_to_resume(self):
+        receipt = '2026113014373100000000test'
+        reason = f'API Error: messages.35.content.0: Invalid `signature` in `thinking` block (request id: {receipt})'
+        for legacy in (False, True):
+            output = self.display({'summary': {'message': reason}}, legacy=legacy)
+            self.assertIn('在原会话重新发送', output)
+            self.assertIn(receipt, output)
+            self.assertNotIn('messages.35', output)
+
     def test_actual_summary_contract_overrides_generic_outer_message(self):
         failure = {'summary': {'key': 'billing_error', 'status': 402},
                    'user_message': '本轮执行中断，请重试或检查模型连接。'}
