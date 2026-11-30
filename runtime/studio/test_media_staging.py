@@ -118,6 +118,76 @@ class LocalUploadsAndStagingTest(WorkspaceTest):
 
 
 class MediaStagingBackendTest(unittest.IsolatedAsyncioTestCase):
+    async def test_reference_staging_recovers_from_stale_urls_and_checks_new_upload(self):
+        from runtime.studio.media_staging import stage_media_to_huanggua
+
+        with patch.object(sys, "path", [os.environ["HUANGGUA_STUDIO_ENGINE"], *sys.path]):
+            from lib.backends.huanggua import HuangguaVideoBackend
+
+            base = "https://huanggua.my"
+            upload = base + "/v1/media/uploads"
+            artifact = base + "/v1/tasks/old-task/artifacts/image/content?access=old"
+            cached = base + f"/api/studio/media/45/{'a' * 48}.png"
+            fresh = base + f"/api/studio/media/45/{'b' * 48}.png"
+            with tempfile.TemporaryDirectory(prefix="hg-stage-reference-") as directory:
+                root = Path(directory)
+                source = root / "storyboard.png"
+                Image.new("RGB", (64, 64), "teal").save(source)
+                png = source.read_bytes()
+                checkpoint = root / "reference.json"
+
+                restage = [("POST", upload), ("GET", fresh)]
+                recover = [("GET", cached), *restage]
+                cases = (
+                    ("old generated artifact", artifact, 404, 206, fresh, restage),
+                    ("staged cache no longer exists", cached, 404, 206, fresh, recover),
+                    ("staged cache times out", cached, None, 206, fresh, recover),
+                    ("staged cache is readable", cached, 206, 206, cached, [("GET", cached)]),
+                    ("new upload cannot be read", artifact, 404, 404, None, restage),
+                    ("new upload serves HTML", artifact, 404, 200, None, restage),
+                )
+                for name, old_url, old_status, new_status, expected, expected_calls in cases:
+                    with self.subTest(name=name):
+                        old_record = {"url": old_url, "source": "generated"}
+                        if old_url == cached:
+                            old_record = {"url": old_url, "source": "upload", "expires_at": 4102444800}
+                        checkpoint.write_text(json.dumps(old_record), encoding="utf-8")
+                        calls = []
+
+                        def handler(req: httpx.Request) -> httpx.Response:
+                            url = str(req.url)
+                            calls.append((req.method, url))
+                            if req.method == "POST":
+                                self.assertEqual(url, upload)
+                                self.assertEqual(req.headers["Authorization"], "Bearer sk-test-video")
+                                self.assertIn(png, req.content)
+                                return httpx.Response(200, json={"url": fresh, "expires_at": 4102444800})
+                            self.assertEqual(req.method, "GET")
+                            self.assertEqual(req.headers["Range"], "bytes=0-0")
+                            self.assertNotIn("Authorization", req.headers)
+                            if url == old_url and old_status is None:
+                                raise httpx.ReadTimeout("simulated network stall", request=req)
+                            status = old_status if url == old_url else new_status
+                            mime = "text/html" if status == 200 else "image/png"
+                            return httpx.Response(status, headers={"Content-Type": mime}, content=png[:1])
+
+                        backend = HuangguaVideoBackend(
+                            api_key="sk-test-video", base_url=base, model="catcode-Seedance-2.5-官转",
+                            transport=httpx.MockTransport(handler),
+                        )
+                        with patch("lib.backends.huanggua.reference_record", return_value=checkpoint):
+                            async with backend.client() as client:
+                                operation = stage_media_to_huanggua(backend, client, source, kind="image", temp_dir=root)
+                                if expected is None:
+                                    with self.assertRaisesRegex(ValueError, "本次未提交生成"):
+                                        await operation
+                                else:
+                                    self.assertEqual(await operation, expected)
+                        self.assertEqual(calls, expected_calls)
+                        written = json.loads(checkpoint.read_text(encoding="utf-8"))
+                        self.assertEqual(written["url"], expected or old_url)
+                        self.assertEqual(source.read_bytes(), png)
+
     async def test_spec_validation_and_huanggua_url_staging_for_image_and_video(self):
         engine_root = Path(os.environ['HUANGGUA_STUDIO_ENGINE'])
         runtime_dir = Path(__file__).parent.resolve()
@@ -260,7 +330,8 @@ class MediaStagingBackendTest(unittest.IsolatedAsyncioTestCase):
                         'expires_at': 4102444800,
                     })
                 if req.url.path.startswith('/api/studio/media/'):
-                    return httpx.Response(200, content=b'ok')
+                    mime = 'video/mp4' if req.url.path.endswith('.mp4') else 'image/png'
+                    return httpx.Response(206, headers={'Content-Type': mime}, content=b'ok')
                 if req.url.path == '/v1/images/generations':
                     payload = json.loads(req.content.decode('utf-8'))
                     requests_seen.append((req.method, req.url.path, payload))
