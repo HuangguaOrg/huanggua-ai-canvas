@@ -1,4 +1,5 @@
 """Offline HTTP contract tests; run with the bundled Studio Python."""
+import asyncio
 import importlib.util
 import json
 from types import SimpleNamespace
@@ -122,6 +123,41 @@ class TextGatewayTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.headers.get('Retry-After'), '2' if expected == 'true' else None)
                 self.assertNotIn('Location', response.headers)
                 self.assertIn(receipt, response.json()['error']['message'])
+
+    async def test_sdk_disconnect_cancels_pending_platform_headers(self):
+        posted, stopped = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def upstream(request):
+            calls.append(request.url.path)
+            posted.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        incoming = asyncio.Queue()
+        await incoming.put({"type": "http.request", "body": b'{"model":"m","messages":[],"stream":true}', "more_body": False})
+        scope = {
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "http_version": "1.1", "method": "POST", "scheme": "http", "path": "/v1/messages",
+            "raw_path": b"/v1/messages", "query_string": b"", "server": ("127.0.0.1", 5000),
+            "client": ("127.0.0.1", 5001), "headers": [(b"x-api-key", b"fixture-key")],
+        }
+        app = FastAPI()
+        app.include_router(gateway.router)
+        send = AsyncMock()
+        with patch.object(gateway.httpx, "AsyncClient", return_value=client):
+            async with asyncio.TaskGroup() as tasks:
+                handler = tasks.create_task(app(scope, incoming.get, send))
+                await asyncio.wait_for(posted.wait(), timeout=2)
+                await incoming.put({"type": "http.disconnect"})
+                await asyncio.wait_for(handler, timeout=2)
+        self.assertTrue(stopped.is_set())
+        self.assertTrue(client.is_closed)
+        self.assertEqual(calls, ["/v1/messages"])
+        send.assert_not_awaited()
 
     async def test_connection_drop_has_unknown_status_and_is_not_replayed(self):
         def upstream(request):
