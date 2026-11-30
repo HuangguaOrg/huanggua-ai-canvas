@@ -7,10 +7,12 @@ import hmac
 import json
 import logging
 import re
+from contextlib import AsyncExitStack
 
+import anyio
 import httpx
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 router = APIRouter()
 UPSTREAM = "https://huanggua.my/v1/messages"
@@ -96,18 +98,51 @@ async def messages(request: Request, project_name: str | None = None):
     except (ValueError, KeyError, TypeError):
         return error("项目文本配置不可用，请刷新模型列表后重试。", 400)
 
-    client = httpx.AsyncClient(timeout=None, trust_env=False, follow_redirects=False)
+    return TextRelayResponse(body, key)
+
+
+class TextRelayResponse(Response):
+    def __init__(self, payload, key):
+        super().__init__()
+        self.payload = payload
+        self.key = key
+
+    async def __call__(self, scope, receive, send):
+        async with AsyncExitStack() as resources:
+            client = await resources.enter_async_context(httpx.AsyncClient(timeout=None, trust_env=False, follow_redirects=False))
+            async with anyio.create_task_group() as exchange:
+                async def forward():
+                    reply = await platform_response(client, resources, self.payload, self.key)
+                    try:
+                        if isinstance(reply, StreamingResponse):
+                            await reply.stream_response(send)
+                        else:
+                            await reply(scope, receive, send)
+                    except OSError:
+                        # ASGI may report a closed SDK socket on write before delivering http.disconnect.
+                        pass
+                    finally:
+                        exchange.cancel_scope.cancel()
+
+                exchange.start_soon(forward)
+                # The route has consumed the request body. Watch the SDK from dispatch
+                # through the last response byte, including while platform headers are pending.
+                while (await receive())["type"] != "http.disconnect":
+                    continue
+                exchange.cancel_scope.cancel()
+        if self.background is not None:
+            await self.background()
+
+
+async def platform_response(client, resources, body, key):
     try:
         response = await client.send(client.build_request("POST", UPSTREAM, json=body, headers={
             "x-api-key": key, "anthropic-version": "2023-06-01", "User-Agent": "HuangGuaAI-Studio/1.0",
         }), stream=bool(body.get("stream")))
     except httpx.HTTPError:
-        await client.aclose()
         return error("文本服务连接中断，原请求状态未确认，请核对后重试。", 502,
                      headers={"X-Should-Retry": "false"})
-    except BaseException:
-        await client.aclose()
-        raise
+    resources.push_async_callback(response.aclose)
     receipt = response.headers.get("X-Smart-Request-Id", "")
     if not re.fullmatch(r"sr_[0-9a-f]{48}", receipt):
         receipt = ""
@@ -135,9 +170,6 @@ async def messages(request: Request, project_name: str | None = None):
                 detail = re.sub(r"sk-[A-Za-z0-9._-]+", "[REDACTED]", value.replace(key, "[REDACTED]"))[:400]
         except (ValueError, AttributeError, httpx.HTTPError):
             pass
-        finally:
-            await response.aclose()
-            await client.aclose()
         message = f"黄瓜 AI 文本服务返回 HTTP {status}。" + (f" {detail}" if detail else "")
         return error(message + receipt_note, status, headers=headers)
     if not body.get("stream"):
@@ -148,9 +180,6 @@ async def messages(request: Request, project_name: str | None = None):
             return JSONResponse(raw)
         except (ValueError, AttributeError):
             return error("文本服务返回格式无效。", 502)
-        finally:
-            await response.aclose()
-            await client.aclose()
 
     async def events():
         frame = []
@@ -169,9 +198,6 @@ async def messages(request: Request, project_name: str | None = None):
             yield stream_error("文本流提前中断，请核对结果后重试。" + receipt_note)
         except (httpx.HTTPError, ValueError, AttributeError):
             yield stream_error("文本流中断，请核对结果后重试。" + receipt_note)
-        finally:
-            await response.aclose()
-            await client.aclose()
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", **receipt_headers})
