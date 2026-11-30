@@ -24,6 +24,8 @@ from PIL import Image, ImageOps
 
 IMAGE_UPLOAD_MAX_BYTES = 20 * 1024 * 1024
 VIDEO_UPLOAD_MAX_BYTES = 64 * 1024 * 1024
+STAGED_MEDIA_PROBE_SECONDS = 5
+_STAGED_MEDIA_PATH = re.compile(r"/api/studio/media/[1-9][0-9]*/[a-f0-9]{48}\.(?:png|jpg|webp|mp4|webm)")
 SHOT_REFS_FIELD = "desktop_shot_references"
 UNIT_REFS_FIELD = "desktop_unit_references"
 
@@ -138,14 +140,35 @@ def _probe_video_dimensions_sync(path: Path) -> tuple[int | None, int | None]:
     return None, None
 
 
-def _inspect_image_sync(path: Path, display_name: str, role: str) -> dict:
+def _is_staged_media_url(url: str, base_url: str) -> bool:
+    from lib.backends.huanggua import same_origin
+
+    parsed = urlsplit(url)
+    return (
+        parsed.scheme == "https"
+        and parsed.username is None
+        and not (parsed.query or parsed.fragment)
+        and _STAGED_MEDIA_PATH.fullmatch(parsed.path) is not None
+        and same_origin(url, base_url)
+    )
+
+
+def _cached_staged_media(path: Path, base_url: str) -> str | None:
     from lib.backends.huanggua import public_reference
+
+    url = public_reference(path)
+    # A generated artifact URL is for retrieving that result. Stage the locally
+    # saved bytes before using it as an input to another generation.
+    return url if url and _is_staged_media_url(url, base_url) else None
+
+
+def _inspect_image_sync(path: Path, display_name: str, role: str) -> dict:
     size = path.stat().st_size
     with Image.open(path) as img:
         fmt = (img.format or "").upper()
         frame = ImageOps.exif_transpose(img)
         width, height = frame.size
-    cached = bool(public_reference(path))
+    cached = bool(_cached_staged_media(path, "https://huanggua.my"))
     adjustments = []
     if fmt not in {"PNG", "JPEG", "WEBP"}:
         adjustments.append(f"图片格式 {fmt or '未知'} 将转换为 PNG 副本后暂存")
@@ -177,7 +200,6 @@ async def inspect_local_media(path: Path, *, display_name: str, role: str, expec
         }
     if expected_kind == "image":
         return await asyncio.to_thread(_inspect_image_sync, path, display_name, role)
-    from lib.backends.huanggua import public_reference
     from lib.infra.media_probe import probe_media
     size = await asyncio.to_thread(lambda: path.stat().st_size)
     probe = await probe_media(path)
@@ -185,7 +207,7 @@ async def inspect_local_media(path: Path, *, display_name: str, role: str, expec
     if video_stream is None:
         raise ValueError("studio_invalid_video")
     width, height = await asyncio.to_thread(_probe_video_dimensions_sync, path)
-    cached = bool(await asyncio.to_thread(public_reference, path))
+    cached = bool(await asyncio.to_thread(_cached_staged_media, path, "https://huanggua.my"))
     ext = path.suffix.lower()
     adjustments = []
     if ext in {".mov", ".m4v"} or (video_stream.codec and video_stream.codec not in {"h264", "vp8", "vp9", "av1"}):
@@ -315,30 +337,32 @@ def prepare_video_bytes_sync(path: Path, temp_dir: Path) -> tuple[bytes, str, st
     return data, mime, suffix
 
 
+async def _staged_media_readable(client: httpx.AsyncClient, url: str, kind: str) -> bool:
+    try:
+        async with asyncio.timeout(STAGED_MEDIA_PROBE_SECONDS):
+            async with client.stream(
+                "GET",
+                url,
+                headers={"Range": "bytes=0-0"},
+                follow_redirects=False,
+                timeout=STAGED_MEDIA_PROBE_SECONDS,
+            ) as response:
+                content_type = response.headers.get("Content-Type", "").lower()
+                if response.status_code not in (200, 206) or not content_type.startswith(kind + "/"):
+                    return False
+                return bool(await anext(response.aiter_bytes(), b""))
+    except (httpx.RequestError, TimeoutError):
+        return False
+
+
 async def stage_media_to_huanggua(backend, client: httpx.AsyncClient, path: Path, *, kind: str, temp_dir: Path) -> str:
     """Validate and stage a local image or video to https://huanggua.my/v1/media/uploads."""
-    from lib.backends.huanggua import cache_uploaded_reference, generated_reference, public_reference, same_origin
+    from lib.backends.huanggua import cache_uploaded_reference
     from lib.infra.async_thread import run_sync_transaction
 
-    cached = await asyncio.to_thread(public_reference, path)
-    if cached:
-        try:
-            async with asyncio.timeout(2):
-                response = await client.head(cached, timeout=httpx.Timeout(2, connect=2))
-                status = response.status_code
-                if status in {403, 404, 405}:
-                    async with client.stream(
-                        "GET", cached, headers={"Range": "bytes=0-31"}, timeout=httpx.Timeout(2, connect=2)
-                    ) as available:
-                        status = available.status_code
-        except (httpx.RequestError, TimeoutError):
-            return cached
-        if status in {200, 206} or status == 429 or status >= 500:
-            return cached
-        if kind == "image" and await asyncio.to_thread(generated_reference, path):
-            raise ValueError("生成图片的原始 URL 当前不可访问，请恢复链接后重试；本次未提交生成。")
-        if status not in {401, 403, 404, 410}:
-            raise ValueError(f"参考素材 URL 检查失败（HTTP {status}），本次未提交生成。")
+    cached = await asyncio.to_thread(_cached_staged_media, path, backend._base)
+    if cached and await _staged_media_readable(client, cached, kind):
+        return cached
 
     if kind == "image":
         data, mime = await asyncio.to_thread(prepare_image_bytes_sync, path)
@@ -367,16 +391,16 @@ async def stage_media_to_huanggua(backend, client: httpx.AsyncClient, path: Path
         raise ValueError(f"黄瓜 AI 临时素材暂存失败（HTTP {response.status_code}{('：' + detail) if detail else ''}），本次未提交生成。")
     result = response.json()
     url = result.get("url", "")
-    parsed = urlsplit(url)
     expires_at = result.get("expires_at")
     if (
-        not same_origin(url, backend._base)
-        or parsed.username
-        or parsed.fragment
+        not isinstance(url, str)
+        or not _is_staged_media_url(url, backend._base)
         or not isinstance(expires_at, (float, int))
         or expires_at <= time.time() + 300
     ):
         raise ValueError("黄瓜 AI 临时素材服务返回了无效地址或过期时间，本次未提交生成。")
+    if not await _staged_media_readable(client, url, kind):
+        raise ValueError("黄瓜 AI 暂存素材暂时无法读取，请稍后重试。本次未提交生成。")
     await run_sync_transaction(cache_uploaded_reference, path, url, float(expires_at))
     return url
 
