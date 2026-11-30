@@ -175,11 +175,15 @@ async function performUpdate(onProgress?: (progress: AppUpdateProgress) => void,
     console.log(`[Updater] 开始下载 v${update.version}...`);
     report({ phase: 'downloading', version: update.version, message: '正在下载更新...' });
     const { Channel, invoke } = await import('@tauri-apps/api/core');
-    const onEvent = new Channel<import('@tauri-apps/plugin-updater').DownloadEvent>();
+    type NativeUpdateEvent = import('@tauri-apps/plugin-updater').DownloadEvent | { event: 'CheckingLocal' };
+    const onEvent = new Channel<NativeUpdateEvent>();
     onEvent.onmessage = (event) => {
-      if (event.event === 'Started') {
+      if (event.event === 'CheckingLocal') {
+        report({ message: '正在检查可复用的本地文件…' });
+      } else if (event.event === 'Started') {
         const total = event.data.contentLength;
         report({
+          message: '正在下载更新...',
           downloadedBytes: 0,
           totalBytes: typeof total === 'number' && Number.isFinite(total) && total > 0 ? total : undefined,
         });

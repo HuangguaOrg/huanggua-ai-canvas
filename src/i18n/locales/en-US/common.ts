@@ -94,6 +94,7 @@ const common = {
   '检查更新': 'Check for updates',
   '检查中...': 'Checking…',
   '下载中...': 'Downloading…',
+  '正在检查可复用的本地文件…': 'Checking which local files can be reused…',
   '正在下载更新...': 'Downloading update…',
   '已是最新版本': 'You are on the latest version',
   '发现新版本 v{version}': 'New version v{version} available',

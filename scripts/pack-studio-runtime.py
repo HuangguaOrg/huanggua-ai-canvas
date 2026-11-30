@@ -27,8 +27,11 @@ MAX_FILES = 150_000
 
 
 def digest(path: Path) -> str:
+    checksum = hashlib.sha256()
     with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        while block := stream.read(1024 * 1024):
+            checksum.update(block)
+    return checksum.hexdigest()
 
 
 def load_manifest():
@@ -41,15 +44,27 @@ def load_manifest():
         raise ValueError('Invalid studio runtime manifest')
     if not files or len(files) > MAX_FILES:
         raise ValueError('Studio runtime manifest file count is out of range')
-    return manifest_path, files
+    return manifest_path, files, manifest['platform']
 
 
-def current_sidecar(manifest_sha: str):
+def mac_update_order(name: str):
+    # The engine changes with app releases. pip launchers, install metadata and the interpreter
+    # also contain build-specific paths. Keep these together so they do not dirty dependency blocks.
+    build_specific = (name.startswith(('python/bin/', 'python/lib/libpython'))
+                      or '.dist-info/' in name or '/_sysconfigdata_' in name)
+    if build_specific:
+        return 2, name
+    return (1 if name.startswith('engine/') else 0), name
+
+
+def current_sidecar(manifest_sha: str, layout):
     if not (ARCHIVE.is_file() and SIDECAR.is_file()):
         return None
     try:
         sidecar = json.loads(SIDECAR.read_text(encoding='utf-8'))
     except (OSError, ValueError):
+        return None
+    if sidecar.get('layout') != layout:
         return None
     if sidecar.get('format') != FORMAT or sidecar.get('manifestSha256') != manifest_sha or sidecar.get('size') != ARCHIVE.stat().st_size:
         return None
@@ -57,16 +72,17 @@ def current_sidecar(manifest_sha: str):
 
 
 def main():
-    manifest_path, files = load_manifest()
+    manifest_path, files, platform = load_manifest()
+    layout = 'macos-update-v1' if platform.startswith('darwin-') else None
     manifest_sha = digest(manifest_path)
-    existing = current_sidecar(manifest_sha)
+    existing = current_sidecar(manifest_sha, layout)
     if existing:
         print(f"Studio runtime archive is current: {existing['files']} files, {existing['size']:,} bytes.")
         return
     temporary = ARCHIVE.with_name(ARCHIVE.name + '.tmp')
     temporary.unlink(missing_ok=True)
     expanded = 0
-    names = sorted(files)
+    names = sorted(files, key=mac_update_order if layout else None)
     with zipfile.ZipFile(temporary, 'x', compression=zipfile.ZIP_STORED) as archive:
         for name in ['manifest.json', *names]:
             source = STAGED / name
@@ -92,6 +108,8 @@ def main():
         'files': len(names),
         'expandedBytes': expanded,
     }
+    if layout:
+        sidecar['layout'] = layout
     SIDECAR.write_text(json.dumps(sidecar, indent=2) + '\n', encoding='utf-8')
     print(f"Packed studio runtime: {len(names)} files, {expanded:,} bytes -> {sidecar['size']:,} bytes.")
 

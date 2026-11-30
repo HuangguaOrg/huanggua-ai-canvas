@@ -58,19 +58,24 @@ async fn download_multipart(update: &Update, events: &Channel<serde_json::Value>
     // The descriptor and every part are independently verified with the updater's pinned public key.
     let descriptor = download(update, events, ProgressMode::Silent).await.map_err(|error| error.message)?;
     let manifest = Manifest::parse(&descriptor, &update.version, &target)?;
-    let mut archive = Vec::new();
-    archive.try_reserve_exact(manifest.total_bytes).map_err(|_| "更新包所需内存不足")?;
-    let _ = events.send(serde_json::json!({ "event": "Started", "data": { "contentLength": manifest.total_bytes } }));
-    for (index, part) in manifest.parts.iter().enumerate() {
+    let resources = std::env::current_exe().ok()
+        .and_then(|exe| crate::app_update_incremental::installed_resources(&exe));
+    let _ = events.send(serde_json::json!({ "event": "CheckingLocal" }));
+    crate::app_update_incremental::assemble(&manifest, resources, |index, silent| {
+        let part = &manifest.parts[index];
         let mut request = update.clone();
-        request.download_url = part.url.parse().map_err(|_| "更新分片地址无效")?;
-        request.signature = part.signature.clone();
-        let bytes = download(&request, events, ProgressMode::Part).await.map_err(|error| error.message)?;
-        manifest.append_part(&mut archive, index, &bytes)?;
-    }
-    // The signed descriptor binds the order, sizes and complete archive hash.
-    manifest.verify_archive(&archive)?;
-    Ok(archive)
+        async move {
+            request.download_url = part.url.parse().map_err(|_| "更新分片地址无效")?;
+            request.signature = part.signature.clone();
+            let mode = if silent { ProgressMode::Silent } else { ProgressMode::Part };
+            download(&request, events, mode).await.map_err(|error| error.message)
+        }
+    }, |total, fetched| {
+        let _ = events.send(serde_json::json!({ "event": "Started", "data": { "contentLength": total } }));
+        if fetched > 0 {
+            let _ = events.send(serde_json::json!({ "event": "Progress", "data": { "chunkLength": fetched } }));
+        }
+    }).await
 }
 
 /// Legacy only reads release metadata. Never give its renderer a standard installer resource.

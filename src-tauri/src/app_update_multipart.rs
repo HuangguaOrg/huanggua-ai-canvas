@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 const MAX_PART_BYTES: usize = 90 * 1024 * 1024;
-const MAX_ARCHIVE_BYTES: usize = 1024 * 1024 * 1024;
+pub(super) const MAX_ARCHIVE_BYTES: usize = 1024 * 1024 * 1024;
 const CHANNEL: &str = "https://gitee.com/xiang834740239/huanggua-aiagent/releases/download";
 
 #[derive(Deserialize)]
@@ -23,7 +23,7 @@ pub struct Manifest {
 pub struct Part {
     pub url: String,
     pub signature: String,
-    bytes: usize,
+    pub bytes: usize,
     sha256: String,
 }
 
@@ -51,7 +51,7 @@ pub fn descriptor_url(version: &str, target: &str) -> Result<Url, String> {
         .map_err(|_| "更新地址无效".into())
 }
 
-fn valid_hash(hash: &str) -> bool {
+pub(super) fn valid_hash(hash: &str) -> bool {
     hash.len() == 64
         && hash
             .bytes()
@@ -60,6 +60,16 @@ fn valid_hash(hash: &str) -> bool {
 
 fn matches(bytes: &[u8], size: usize, expected_hash: &str) -> bool {
     bytes.len() == size && format!("{:x}", Sha256::digest(bytes)) == expected_hash
+}
+
+impl Part {
+    pub fn verify(&self, bytes: &[u8]) -> Result<(), String> {
+        if matches(bytes, self.bytes, &self.sha256) {
+            Ok(())
+        } else {
+            Err("更新分片大小或内容校验失败".into())
+        }
+    }
 }
 
 impl Manifest {
@@ -109,9 +119,10 @@ impl Manifest {
     ) -> Result<(), String> {
         let part = self.parts.get(index).ok_or("更新分片序号无效")?;
         let offset: usize = self.parts[..index].iter().map(|part| part.bytes).sum();
-        if archive.len() != offset || !matches(bytes, part.bytes, &part.sha256) {
+        if archive.len() != offset {
             return Err("更新分片缺失、顺序错误或内容校验失败".into());
         }
+        part.verify(bytes)?;
         archive.extend_from_slice(bytes);
         Ok(())
     }
