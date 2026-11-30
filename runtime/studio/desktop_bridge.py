@@ -42,6 +42,8 @@ os.environ.update({
     "CLAUDE_CONFIG_DIR": str(DATA / "claude"), "AUTH_ENABLED": "true",
     "AUTH_TOKEN_SECRET": secrets.token_hex(32), "AUTH_PASSWORD": secrets.token_urlsafe(32),
     "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    # A lost stream may already have been accepted by the platform.
+    "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
     "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
 })
 import video_specs

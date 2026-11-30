@@ -102,14 +102,45 @@ class TextGatewayTest(unittest.IsolatedAsyncioTestCase):
 
         response, _ = await self.call_gateway({'model': 'm', 'messages': []}, unavailable)
         self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.headers.get('X-Should-Retry'), 'false')
         self.assertNotIn('fixture-key', response.text)
         self.assertNotIn('sk-another-secret', response.text)
         self.assertEqual(len(calls), 1)
 
+    async def test_smart_routing_error_preserves_retry_policy_and_receipt(self):
+        receipt = 'sr_' + 'a' * 48
+        for status, policy, expected in ((409, 'false', 'false'), (502, None, 'false'), (503, 'true', 'true')):
+            with self.subTest(status=status, policy=policy):
+                headers = {'X-Smart-Request-Id': receipt, 'Location': 'https://untrusted.test', 'Retry-After': '2'}
+                if policy is not None:
+                    headers['X-Should-Retry'] = policy
+                response, _ = await self.call_gateway({'model': 'm', 'messages': [], 'stream': True},
+                    lambda _: httpx.Response(status, json={'error': {'message': 'fixture gateway error'}}, headers=headers))
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.headers.get('X-Should-Retry'), expected)
+                self.assertEqual(response.headers.get('X-Smart-Request-Id'), receipt)
+                self.assertEqual(response.headers.get('Retry-After'), '2' if expected == 'true' else None)
+                self.assertNotIn('Location', response.headers)
+                self.assertIn(receipt, response.json()['error']['message'])
+
+    async def test_connection_drop_has_unknown_status_and_is_not_replayed(self):
+        def upstream(request):
+            raise httpx.RemoteProtocolError('fixture connection lost', request=request)
+
+        response, _ = await self.call_gateway({'model': 'm', 'messages': [], 'stream': True}, upstream)
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.headers.get('X-Should-Retry'), 'false')
+        self.assertIn('原请求状态未确认', response.json()['error']['message'])
+
     async def test_interrupted_stream_is_an_error_not_success(self):
+        receipt = 'sr_' + 'a' * 48
         response, _ = await self.call_gateway({'model': 'm', 'messages': [], 'stream': True},
-            lambda _: httpx.Response(200, text='event: message_start\ndata: {"type":"message_start"}\n\n'))
+            lambda _: httpx.Response(200, text=': PING\n\nevent: message_start\ndata: {"type":"message_start"}\n\n',
+                                     headers={'X-Smart-Request-Id': receipt}))
+        self.assertTrue(response.text.startswith(': PING\n\n'))
+        self.assertEqual(response.headers.get('X-Smart-Request-Id'), receipt)
         self.assertIn('event: error', response.text)
+        self.assertIn(receipt, response.text)
         self.assertNotIn('message_stop', response.text)
 
     async def test_terminal_event_finishes_without_waiting_for_connection_close(self):

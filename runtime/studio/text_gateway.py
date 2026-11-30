@@ -56,8 +56,9 @@ def install_text_gateway():
     huanggua_model.project_agent_model = project_agent_model
 
 
-def error(message, status):
-    return JSONResponse({"type": "error", "error": {"type": "api_error", "message": message}}, status_code=status)
+def error(message, status, *, headers=None):
+    return JSONResponse({"type": "error", "error": {"type": "api_error", "message": message}},
+                        status_code=status, headers=headers)
 
 
 def stream_error(message):
@@ -102,13 +103,30 @@ async def messages(request: Request, project_name: str | None = None):
         }), stream=bool(body.get("stream")))
     except httpx.HTTPError:
         await client.aclose()
-        return error("文本服务连接失败，本次请求未自动重发。", 502)
+        return error("文本服务连接中断，原请求状态未确认，请核对后重试。", 502,
+                     headers={"X-Should-Retry": "false"})
     except BaseException:
         await client.aclose()
         raise
+    receipt = response.headers.get("X-Smart-Request-Id", "")
+    if not re.fullmatch(r"sr_[0-9a-f]{48}", receipt):
+        receipt = ""
+    receipt_headers = {"X-Smart-Request-Id": receipt} if receipt else {}
+    receipt_note = f" 原请求回执 {receipt}。" if receipt else ""
     if not response.is_success:
         status = response.status_code if response.is_error else 502
         logging.getLogger(__name__).warning("Text request rejected: HTTP %s, fields=%s, tool_count=%s", status, sorted(body), len(body.get("tools", [])))
+        headers = receipt_headers
+        retry = response.headers.get("X-Should-Retry")
+        # A proxy can send a 5xx without knowing whether the platform accepted
+        # the POST. Replay only when the platform explicitly permits it.
+        if status == 409 or ((receipt or status >= 500) and retry != "true"):
+            retry = "false"
+        if retry in {"true", "false"}:
+            headers["X-Should-Retry"] = retry
+        retry_after = response.headers.get("Retry-After", "")
+        if retry == "true" and retry_after and retry_after.isascii():
+            headers["Retry-After"] = retry_after
         detail = ""
         try:
             await response.aread()
@@ -120,7 +138,8 @@ async def messages(request: Request, project_name: str | None = None):
         finally:
             await response.aclose()
             await client.aclose()
-        return error(f"黄瓜 AI 文本服务返回 HTTP {status}，本次请求未自动重发。" + (f" {detail}" if detail else ""), status)
+        message = f"黄瓜 AI 文本服务返回 HTTP {status}。" + (f" {detail}" if detail else "")
+        return error(message + receipt_note, status, headers=headers)
     if not body.get("stream"):
         try:
             raw = response.json()
@@ -147,11 +166,12 @@ async def messages(request: Request, project_name: str | None = None):
                 frame.clear()
                 if terminal:
                     return
-            yield stream_error("文本流提前中断，请核对结果后重试。")
+            yield stream_error("文本流提前中断，请核对结果后重试。" + receipt_note)
         except (httpx.HTTPError, ValueError, AttributeError):
-            yield stream_error("文本流中断，本次请求未自动重发。")
+            yield stream_error("文本流中断，请核对结果后重试。" + receipt_note)
         finally:
             await response.aclose()
             await client.aclose()
 
-    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", **receipt_headers})
