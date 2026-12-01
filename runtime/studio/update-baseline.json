@@ -5,5 +5,9 @@
     "huanggua-studio.zip": "4426f78d8caeac653f7aed3c2e85c5f6ee507ebb37f801edf006f7146f6124a2",
     "huanggua-studio.json": "50d61806de66b63f577d081fea62dda4b95b64b6e7253db389587d030fee9889",
     "director-desk.tar.gz": "16fa8edfae6b1667712d2013ce3b0128a56627444b94352c467758508791e559"
+  },
+  "studioRuntimeRange": {
+    "bytes": 763889249,
+    "sha256": "1df35b7be5171572b448f1d12b9a6e38577597ccd3c1a83583f799203d09e121"
   }
 }

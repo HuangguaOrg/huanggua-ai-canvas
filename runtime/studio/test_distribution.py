@@ -66,14 +66,41 @@ class IncrementalDistributionTest(unittest.TestCase):
             feed = Path(folder) / 'latest.json'
             feed.write_text(json.dumps({'version': '0.11.7', 'huangguaDelta': {
                 'baseSha256': base_id, 'carriedResources': ['director-desk.tar.gz']}}))
-            self.assertEqual(delta.carried_from_previous('0.11.9', '0.11.7', base_id, feed), {'director-desk.tar.gz'})
+            self.assertEqual(delta.previous_delta('0.11.9', '0.11.7', base_id, feed)['carriedResources'], ['director-desk.tar.gz'])
             with self.assertRaisesRegex(ValueError, 'previous'):
-                delta.carried_from_previous('0.11.7', '0.11.7', base_id, feed)
+                delta.previous_delta('0.11.7', '0.11.7', base_id, feed)
             with self.assertRaisesRegex(ValueError, 'incompatible'):
-                delta.carried_from_previous('0.11.8', '0.11.7', 'c' * 64, feed)
+                delta.previous_delta('0.11.8', '0.11.7', 'c' * 64, feed)
             feed.write_text(json.dumps({'version': '0.11.7'}))
             with self.assertRaisesRegex(ValueError, 'incompatible'):
-                delta.carried_from_previous('0.11.8', '0.11.7', base_id, feed)
+                delta.previous_delta('0.11.8', '0.11.7', base_id, feed)
+
+    def test_engine_only_patch_replays_after_skipped_versions_and_reverts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def archive(name, engine, python=b'interpreter'):
+                path = root / name
+                with zipfile.ZipFile(path, 'w') as target:
+                    for member, content in [('engine/main.py', engine), ('git/bin/git', b'git'), ('python/bin/python', python)]:
+                        target.writestr(zipfile.ZipInfo(member), content)
+                return path
+            old = archive('old.zip', b'first')
+            skipped = archive('intermediate.zip', b'another length')
+            new = archive('new.zip', b'latest')
+            _, _, reusable = delta.studio_range(old)
+            first_feed = {'carriedResources': []}
+            later_feed = {'carriedResources': [delta.STUDIO_ARCHIVE], 'studioRuntimeRange': reusable}
+            for target, history in [(new, first_feed), (new, later_feed), (old, later_feed)]:
+                self.assertEqual(delta.stage_studio_patch(target, reusable, history, root), reusable)
+                for source in (old, skipped, new):
+                    with zipfile.ZipFile(source) as existing:
+                        end = existing.start_dir
+                    unchanged = source.read_bytes()[end-reusable['bytes']:end]
+                    self.assertEqual((root/'studio-head.bin').read_bytes() + unchanged + (root/'studio-tail.bin').read_bytes(),
+                                     target.read_bytes())
+            damaged = archive('different-deps.zip', b'latest', python=b'different')
+            self.assertIsNone(delta.stage_studio_patch(damaged, reusable, later_feed, root))
+            self.assertIsNone(delta.stage_studio_patch(new, reusable, {'carriedResources': [delta.STUDIO_ARCHIVE]}, root))
 
     def test_baseline_identity_is_order_independent(self):
         first = {'huanggua-studio.zip': 'a' * 64, 'director-desk.tar.gz': 'b' * 64}
