@@ -37,6 +37,13 @@ on:
         required: false
         default: ''
         type: string
+      macos_runner:
+        description: Apple Silicon 打包机镜像
+        type: choice
+        default: macos-latest
+        options:
+          - macos-latest
+          - macos-15
 
 permissions:
   contents: read
@@ -393,7 +400,7 @@ jobs:
     name: Build macOS (arm64)
     needs: [quality, test-prepare]
     if: ${{ !cancelled() && (((inputs.mode == 'release' || inputs.mode == '') && needs.quality.result == 'success') || (inputs.mode == 'test' && needs.test-prepare.result == 'success')) }}
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner == 'macos-15' && 'macos-15' || 'macos-latest' }}
     timeout-minutes: 60
     permissions:
       contents: read
