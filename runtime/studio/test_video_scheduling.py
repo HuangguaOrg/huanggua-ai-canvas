@@ -1,6 +1,7 @@
 """An isolated renderer-facing ledger and mocked engine wire; no provider/network credentials."""
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import subprocess
@@ -274,6 +275,22 @@ class ShotProgressTest(BridgeTest):
         self.assertFalse(pending[shots[1]]['cancellable'])
         self.assertNotIn('provider_job_id', pending[shots[0]])
         self.assertFalse(pending[shots[2]]['cancellable'])
+        # Each poll reads the current position from the engine's original submission journal.
+        waiting = 'pending-' + shots[3]
+        with closing(sqlite3.connect(db)) as conn, conn:
+            add(conn, waiting, shots[3], 'queued', start + timedelta(hours=4))
+            conn.execute('UPDATE tasks SET wait_reason=?,provider_job_id=?,next_attempt_at=? WHERE task_id=?',
+                         ('accepted', 'hgsub_' + 'b' * 32, '2099-01-01', waiting))
+        digest = hashlib.sha256(waiting.encode()).hexdigest()
+        journal = self.root / 'data/runtime/huanggua/submissions' / (digest + '.json')
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        for reported, expected in ((3, 3), (1, 1), (None, None), (False, None)):
+            journal.write_text(json.dumps({'version': 1, 'state': 'accepted', 'queue_position': reported,
+                                           'video_budget': {'code': 'media_budget_exceeded'}}), encoding='utf-8')
+            row = next(row for row in poll()['tasks'] if row['task_id'] == waiting)
+            self.assertEqual(row.get('queue_position'), expected)
+            self.assertNotIn('video_budget', row)
+            self.assertFalse(row['cancellable'])
         # This manual project has no Agent session; cancelling uses its local task identity.
         cancelled = json.loads(request('/desktop/cancel_task', {**scope, 'taskId':'pending-' + shots[0]}))
         self.assertEqual(cancelled, {'cancelled':True})
