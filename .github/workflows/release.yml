@@ -426,11 +426,25 @@ jobs:
         uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: ${{ env.RUST_TARGET }}
+      - name: Identify Apple linker and SDK for the Rust cache
+        id: apple-sdk
+        shell: bash
+        run: |
+          set -euo pipefail
+          key=$(
+            {
+              xcrun --find clang
+              xcodebuild -version
+              xcrun --sdk macosx --show-sdk-build-version
+            } | shasum -a 256 | cut -d ' ' -f 1
+          )
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Cache Rust release dependencies
         uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: src-tauri -> target
-          shared-key: release-macos-${{ env.RUST_TARGET }}
+          shared-key: release-macos-${{ env.RUST_TARGET }}-${{ steps.apple-sdk.outputs.key }}
+          cache-directories: ~/Library/Caches/ort.pyke.io/dfbin
           save-if: ${{ env.IS_RELEASE == 'true' }}
       - name: Ensure uv is installed
         shell: bash
