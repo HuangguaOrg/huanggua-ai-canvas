@@ -33,8 +33,8 @@ def sign(path):
     return path.with_name(path.name + ".sig").read_text(encoding="utf-8").strip()
 
 
-# RFC 1952 extra subfield. Older updaters ignore it and install one ordinary gzip member.
-REUSE_FIELD = b"HG"
+# Updaters with the HG flush bug ignore this RFC 1952 subfield and install all signed parts.
+REUSE_FIELD = b"H2"
 MAX_TAR_BYTES = 2 * 1024**3
 RESOURCE_NAMES = ("huanggua-studio.zip", "director-desk.tar.gz")
 
