@@ -1,17 +1,47 @@
 """Offline release dependency restoration: trust boundary and non-overwrite."""
+import gzip
 import hashlib
 import importlib.util
 import io
 import json
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 import zipfile
 
 SPEC = importlib.util.spec_from_file_location('restore_desktop_runtime', Path(__file__).resolve().parents[2] / 'scripts/restore-desktop-runtime.py')
 restore = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(restore)
+with patch.object(sys, 'path', [str(Path(SPEC.origin).parent), *sys.path]):
+    import studio_engine_update
+    SPEC.loader.exec_module(restore)
+
+_ENGINE_PATCH = gzip.compress(
+    b'diff --git a/server/app.py b/server/app.py\n--- a/server/app.py\n+++ b/server/app.py\n'
+    b'@@ -1 +1 @@\n-fixture\n+updated fixture\n', mtime=0)
+_ENGINE_UPDATE = {'commit':'1' * 40, 'sha256':hashlib.sha256(_ENGINE_PATCH).hexdigest()}
+
+
+class RuntimeSourceUpdateTest(unittest.TestCase):
+    def test_both_seed_line_endings_preserve_other_files_and_reject_the_wrong_digest(self):
+        for ending in (b'\n', b'\r\n'):
+            with self.subTest(ending=ending), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source = root/'engine/server/app.py'
+                source.parent.mkdir(parents=True)
+                source.write_bytes(b'fixture' + ending)
+                extra = root/'engine/platform.txt'
+                extra.write_bytes(b'original OS customization' + ending)
+                update = root/'source.patch.gz'
+                update.write_bytes(_ENGINE_PATCH)
+                with patch.object(studio_engine_update, 'PATCH', update):
+                    with self.assertRaisesRegex(ValueError, 'distribution lock'):
+                        studio_engine_update.apply_engine_update(root/'engine', {'engineUpdate':{**_ENGINE_UPDATE, 'sha256':'0'*64}})
+                    self.assertEqual(source.read_bytes(), b'fixture' + ending)
+                    studio_engine_update.apply_engine_update(root/'engine', {'engineUpdate':_ENGINE_UPDATE})
+                self.assertEqual(source.read_bytes(), b'updated fixture\n')
+                self.assertEqual(extra.read_bytes(), b'original OS customization' + ending)
 
 
 DELTA_SPEC = importlib.util.spec_from_file_location('build_incremental_update', Path(__file__).resolve().parents[2] / 'scripts/build-incremental-update.py')
@@ -108,16 +138,22 @@ class DistributionTest(unittest.TestCase):
         self.root_patch = patch.object(restore, 'ROOT', self.root)
         self.root_patch.start()
         self.addCleanup(self.root_patch.stop)
+        payload = self.root/'source.patch.gz'
+        payload.write_bytes(_ENGINE_PATCH)
+        source_patch = patch.object(studio_engine_update, 'PATCH', payload)
+        source_patch.start()
+        self.addCleanup(source_patch.stop)
 
     def fixture(self, names=(), *, invalid_hash=False, foreign_source=False):
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, 'w') as archive:
-            archive.writestr('huanggua-studio/engine/server/app.py', 'fixture')
+            archive.writestr('huanggua-studio/engine/server/app.py', 'fixture\r\n')
+            archive.writestr('huanggua-studio/manifest.json', json.dumps({'files':{'engine/server/app.py':hashlib.sha256(b'fixture\r\n').hexdigest()}}))
             archive.writestr('director-desk.tar.gz', 'fixture director')
             for name in names:
                 archive.writestr(name, 'untrusted')
         content = buffer.getvalue()
-        lock = {'schemaVersion': 1, 'platform': 'windows-x86_64',
+        lock = {'schemaVersion': 1, 'platform': 'windows-x86_64', 'engineUpdate': _ENGINE_UPDATE,
                 'url': 'https://github.com/HuangguaOrg/AI-Canvas-tauri/releases/download/runtime-test/runtime.zip',
                 'sha256': '0' * 64 if invalid_hash else hashlib.sha256(content).hexdigest()}
         if foreign_source:
@@ -128,7 +164,10 @@ class DistributionTest(unittest.TestCase):
     def test_verified_archive_restores_to_owned_resources(self):
         with self.fixture(), patch('builtins.print'):
             restore.restore()
-        self.assertEqual((self.root / 'src-tauri/resources/huanggua-studio/engine/server/app.py').read_text(), 'fixture')
+        runtime = self.root/'src-tauri/resources/huanggua-studio'
+        self.assertEqual((runtime/'engine/server/app.py').read_bytes(), b'updated fixture\n')
+        self.assertEqual(json.loads((runtime/'manifest.json').read_text())['files']['engine/server/app.py'],
+                         hashlib.sha256(b'updated fixture\n').hexdigest())
 
     def test_hash_failure_leaves_no_resources(self):
         with self.fixture(invalid_hash=True), self.assertRaisesRegex(ValueError, 'digest mismatch'):

@@ -27,7 +27,6 @@ export interface StudioStagingPrecheck {
   plannedDuration?: number | null;
   requestDuration?: number | null;
   stagingHost: string;
-  ttlHours: number;
   references: StudioStagingReference[];
   blockers: string[];
   warnings: string[];
@@ -72,9 +71,23 @@ export interface StudioEntry {
   content?: Array<{ type: string; text?: string; name?: string; detail?: string; url?: string; is_error?: boolean }>;
 }
 export interface StudioQuestion { question_id: string; questions: Array<{ question: string; options?: Array<{ label: string; description?: string }>; multiSelect?: boolean }> }
+export interface StudioVideoBudget {
+  code?: string; quote_quota?: number; remaining_quota?: number; additional_quota?: number; limit_quota?: number;
+}
+export interface StudioVideoIntent {
+  request_id: string; supersedes_request_id?: string; ids?: string[]; force?: boolean; plan_revision?: number; resumeConfirmed?: boolean;
+  kind?: 'budget_amendment'; expected_revision?: number; max_total_units?: number; actual_cost_shots?: string[];
+  waiting_shots?: Array<StudioVideoBudget & {id: string; code?: string}>;
+}
+export interface StudioProductionTask {
+  task_id: string; task_type: string; status: string; resource_id: string; progress?: number;
+  wait_reason?: string | null; cancellable?: boolean; video_budget?: StudioVideoBudget;
+}
 export interface StudioExecution {
   artifactCursor?: string | null;
   referenceWarnings?: string[];
+  videoScheduling?: boolean;
+  pendingVideo?: StudioVideoIntent;
   episodeNumber?: number;
   hasOlder?: boolean;
   queued?: Array<{ id: string; state: string; text: string; attachments?: StudioAttachment[] }>;
@@ -83,7 +96,7 @@ export interface StudioExecution {
   project: string; status: string; entries: StudioEntry[];
   draft?: { content?: Array<{ type: string; text?: string }> } | null;
   questions: StudioQuestion[]; artifacts: StudioArtifact[];
-  tasks: Array<{ task_id: string; task_type: string; status: string; resource_id: string; progress?: number }>;
+  tasks: StudioProductionTask[];
   uncertain?: boolean; error?: string;
 }
 export interface StudioProject {

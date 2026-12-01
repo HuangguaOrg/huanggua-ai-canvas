@@ -27,7 +27,11 @@ def entry(row):
                 or not 0 < len(seconds) <= 1000 or any(type(s) is not int or s <= 0 for s in seconds)):
             return item
         tiers[size] = sorted(set(seconds))
-    return {**item, "spec_status": "available", "default_resolution": preferred, "seconds_by_resolution": tiers}
+    result = {**item, "spec_status": "available", "default_resolution": preferred, "seconds_by_resolution": tiers}
+    variants = row.get("input_variants")
+    if isinstance(variants, list) and 0 < len(variants) <= 256:
+        result["input_variants"] = variants
+    return result
 
 
 async def fetch(remote, service, selected=None):
@@ -214,6 +218,7 @@ async def validate_wire(backend, request, frozen):
     if frozen and request.aspect_ratio != frozen['ratio']:
         raise ValueError('studio_video_ratio_conflict')
     require_seconds(spec, size, request.duration_seconds)
+    return spec
 
 
 def video_collection(model, task_id):

@@ -9,6 +9,7 @@ import { pollStudioExecutions } from '../../services/studioExecutionService';
 import { useWorkspaceQuery } from './useWorkspaceQuery';
 import { Feedback, type ProductionReply } from './StudioProductionSetup';
 import StudioUpload from './StudioUpload';
+import StudioVideoSchedule from './StudioVideoSchedule';
 import StudioStagingNotice from './StudioStagingNotice';
 
 interface ShotSettings {
@@ -20,8 +21,9 @@ interface ShotSettings {
   recoverableVideoTask?: string;
 }
 
-export default function StudioShotGenerate({ scope, shotId, kind, formal, promptReady, imageReady, ensureFormalShot }: {
+export default function StudioShotGenerate({ scope, shotId, kind, formal, promptReady, imageReady, ensureFormalShot, onPlan, hasVideo }: {
   scope: StudioScope; shotId: string; kind: 'image' | 'video'; formal: boolean; promptReady: boolean; imageReady: boolean;
+  onPlan?: () => void; hasVideo?: boolean;
   ensureFormalShot?: () => Promise<{ name?: string } | void>;
 }) {
   const t = useT();
@@ -32,7 +34,9 @@ export default function StudioShotGenerate({ scope, shotId, kind, formal, prompt
   const [reply, setReply] = useState<ProductionReply>();
   const [submitted, setSubmitted] = useState<string>();
   const [precheck, setPrecheck] = useState<StudioStagingPrecheck | null>(null);
-  const recovery = kind === 'video' ? settings.data?.recoverableVideoTask : undefined;
+  const currentVideo = execution?.tasks.find(task => task.resource_id === shotId && task.task_type === 'video');
+  const recovery = kind !== 'video' ? undefined : execution?.videoScheduling
+    ? (currentVideo && ['awaiting_artifact', 'artifact_download_pending'].includes(currentVideo.wait_reason ?? '') ? currentVideo.task_id : undefined) : settings.data?.recoverableVideoTask;
   const submittedTask = execution?.tasks.find(task => task.task_id === submitted);
   const active = (submitted && (!submittedTask || ['queued', 'running'].includes(submittedTask.status))) || execution?.tasks.some(task => task.resource_id === shotId && ['storyboard', 'video'].includes(task.task_type) && ['queued', 'running'].includes(task.status));
   const generating = (submitted && (!submittedTask || ['queued', 'running'].includes(submittedTask.status))) || execution?.tasks.some(task => task.resource_id === shotId && task.task_type === (kind === 'image' ? 'storyboard' : 'video') && ['queued', 'running'].includes(task.status));
@@ -113,9 +117,11 @@ export default function StudioShotGenerate({ scope, shotId, kind, formal, prompt
       <label className="min-w-32 flex-1 text-xs">{t(kind === 'image' ? '图片比例' : '视频比例')}
         <Select aria-label={t(kind === 'image' ? '图片比例' : '视频比例')} className="mt-1 w-full" disabled={!settings.data || !settings.ready || busy || !!active} value={settings.data?.overrides[kind] ?? ''} onChange={value => void saveRatio(value)} options={[{ value: '', label: `${t('跟随项目')} · ${settings.data?.defaults[kind] ?? '—'}` }, ...(settings.data?.ratios ?? ['9:16', '16:9', '4:3', '3:4', '1:1']).map(value => ({ value, label: value }))]} />
       </label>
-      <button className="ui-btn ui-btn--primary" disabled={!settings.ready || !settings.data || busy || !!active || (!!unavailable && !recovery)} onClick={() => void openGenerateConfirm()}>{t(busy ? '处理中…' : generating ? '执行中' : recovery ? '取回视频结果' : kind === 'image' ? '生成图片' : '生成视频')}</button>
+      {kind === 'video' && execution?.videoScheduling ? <StudioVideoSchedule scope={scope} ids={[shotId]} force={!!hasVideo}
+        label={recovery ? '取回原视频' : currentVideo?.wait_reason === 'check_original_order' ? '核对原单' : hasVideo ? '重新生成视频' : '生成视频'} disabled={!formal || !settings.ready || busy} onPlan={onPlan} onDone={settings.refresh} />
+        : <button className="ui-btn ui-btn--primary" disabled={!settings.ready || !settings.data || busy || !!active || (!!unavailable && !recovery)} onClick={() => void openGenerateConfirm()}>{t(busy ? '处理中…' : generating ? '执行中' : recovery ? '取回视频结果' : kind === 'image' ? '生成图片' : '生成视频')}</button>}
     </div>
-    {unavailable ? <p className="text-xs text-canvas-text-muted">{t(unavailable)}</p> : <p className="text-[10px] text-canvas-text-muted">{t('点击生成将先核对目标规格与本地参考素材；确认后暂存至黄瓜 AI 服务器转 URL 提交上游。')}</p>}
+    {unavailable && !(kind === 'video' && execution?.videoScheduling) ? <p className="text-xs text-canvas-text-muted">{t(unavailable)}</p> : <p className="text-[10px] text-canvas-text-muted">{t('点击生成将先核对目标规格与本地参考素材；确认后暂存至黄瓜 AI 服务器转 URL 提交上游。')}</p>}
     {message && <p role="status" className="text-xs">{t(message)}</p>}
     {recovery && <p role="status" className="text-xs">{t('视频下载未完成，可取回原任务结果，不会重新生成。')}</p>}
     {kind === 'video' && <p className="text-[10px] text-canvas-text-muted">{t('首帧比例不同时会补边适配视频画幅，原分镜图保持不变。')}</p>}

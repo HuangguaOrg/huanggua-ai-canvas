@@ -25,6 +25,8 @@ import tomllib
 import urllib.parse
 import urllib.request
 
+from studio_engine_update import apply_engine_update
+
 ROOT = Path(__file__).resolve().parents[1]
 DIRECTOR_LOCK = ROOT / "scripts/director-desk-release.json"
 ENGINE_LOCK = ROOT / "runtime/studio/engine-distribution.json"
@@ -313,6 +315,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="huanggua-macos-rt-") as tmp:
         temp_dir = Path(tmp)
         seed_dir, lock = download_engine_seed(temp_dir)
+        apply_engine_update(seed_dir / "engine", lock)
         py_prefix = prepare_portable_python(temp_dir, seed_dir, args.platform, lock.get("arcreelVersion", "0.34.0"))
         subprocess.run(
             [

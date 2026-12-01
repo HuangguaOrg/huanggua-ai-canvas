@@ -4,6 +4,8 @@ import { useAppStore } from '../../store/useAppStore';
 import { useWorkspaceQuery } from './useWorkspaceQuery';
 import { studioWorkspace, workspaceError } from '../../services/studioWorkspaceService';
 import { pollStudioExecutions } from '../../services/studioExecutionService';
+import StudioVideoSchedule from './StudioVideoSchedule';
+import { productionStatusLabel } from './studioChatFormatter';
 import StudioUpload from './StudioUpload';
 import StudioVersions from './StudioVersions';
 import StudioStagingNotice from './StudioStagingNotice';
@@ -24,7 +26,7 @@ interface Admission extends ProductionReply {
   confirmation?: { tiers: { request_duration_seconds: number; unit_ids: string[] }[] };
 }
 
-export default function StudioReferenceVideo({ project, episode }: { project: StudioProject; episode: StudioEpisode }) {
+export default function StudioReferenceVideo({ project, episode, onPlan }: { project: StudioProject; episode: StudioEpisode; onPlan: () => void }) {
   const scope = { projectId: project.id, episodeId: episode.id };
   const query = useWorkspaceQuery<{ units?: Unit[]; unit_capabilities?: Record<string, Capability>; unit_references?: Record<string, { images?: string[]; videos?: string[] }>; rejected?: boolean; diagnostic?: unknown }>(scope, 'reference_units');
   const assets = useWorkspaceQuery<{ project?: Record<string, Record<string, unknown>> }>(scope, 'project');
@@ -43,6 +45,7 @@ export default function StudioReferenceVideo({ project, episode }: { project: St
     ? spec.seconds_by_resolution?.[size] : capability?.allowed_durations;
   const unitRefs = query.data?.unit_references?.[unit?.unit_id ?? ''];
   const artifacts = execution?.artifacts ?? [];
+  const videoStates = new Map(execution?.tasks.filter(t => t.task_type === 'reference_video').map(t => [t.resource_id, productionStatusLabel(t)]));
   const media = artifacts.find(a => a.name === unit?.generated_assets?.video_clip);
   const mentions = ['products', 'characters', 'scenes', 'props'].flatMap(category => Object.keys(assets.data?.project?.[category] ?? {}).map(name => ({ name, category })));
   const refresh = async () => { query.refresh(); await pollStudioExecutions(); };
@@ -79,10 +82,11 @@ export default function StudioReferenceVideo({ project, episode }: { project: St
   const localImages = unitRefs?.images ?? [];
   const localVideos = unitRefs?.videos ?? [];
   return <div className="flex min-h-0 flex-1 flex-col">
-    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-canvas-border p-3"><span className="text-sm">参考生视频 · {units.length} 个单元</span><div className="flex gap-2"><button className="ui-btn ui-btn--sm" disabled={busy || !query.ready || !!query.data?.rejected} onClick={() => edit('new')}>添加单元</button><button className="ui-btn ui-btn--primary ui-btn--sm" disabled={busy || !units.length} onClick={() => void preflight(true)}>批量补齐视频</button><button className="ui-btn ui-btn--sm" onClick={() => void refresh()}>刷新</button></div></div>
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-canvas-border p-3"><span className="text-sm">参考生视频 · {units.length} 个单元</span><div className="flex gap-2"><button className="ui-btn ui-btn--sm" disabled={busy || !query.ready || !!query.data?.rejected} onClick={() => edit('new')}>添加单元</button>{execution?.videoScheduling ? <StudioVideoSchedule scope={scope} label="批量补齐视频" disabled={busy || !units.length} onPlan={onPlan} onDone={query.refresh} />
+      : <button className="ui-btn ui-btn--primary ui-btn--sm" disabled={busy || !units.length} onClick={() => void preflight(true)}>批量补齐视频</button>}<button className="ui-btn ui-btn--sm" onClick={() => void refresh()}>刷新</button></div></div>
     {(error || query.error) && <p role="alert" className="ui-alert m-3 text-xs">{error || query.error}</p>}
     {query.data?.rejected && <p className="p-5 text-sm">请先在脚本规划中创建空白脚本或生成正式脚本，再添加视频单元。</p>}
-    <div className="studio-shot-split min-h-0 flex-1"><aside className="ui-scroll min-h-0 space-y-2 overflow-auto border-r border-canvas-border p-2" aria-label="视频单元列表">{units.map((u, i) => <button key={u.unit_id} className={`studio-shot-item w-full text-left ${u.unit_id === unit?.unit_id ? 'is-active' : ''}`} onClick={() => { setSelected(u.unit_id); setPreview(undefined); }}><span className="flex justify-between text-xs"><strong>{i + 1} · {u.unit_id}</strong><span>{u.duration_seconds}s</span></span><p className="my-2 line-clamp-3 text-xs leading-6">{u.text || u.source_text || '待编写'}</p><span className="text-[11px] text-canvas-text-muted">{execution?.tasks.some(t => t.resource_id === u.unit_id && ['queued', 'running'].includes(t.status)) ? '生成中' : u.needs_replan ? '需要重新规划' : u.pending_authoring ? '待编写正文' : u.generated_assets?.video_clip ? '已有视频' : '待生成'}</span></button>)}</aside>
+    <div className="studio-shot-split min-h-0 flex-1"><aside className="ui-scroll min-h-0 space-y-2 overflow-auto border-r border-canvas-border p-2" aria-label="视频单元列表">{units.map((u, i) => <button key={u.unit_id} className={`studio-shot-item w-full text-left ${u.unit_id === unit?.unit_id ? 'is-active' : ''}`} onClick={() => { setSelected(u.unit_id); setPreview(undefined); }}><span className="flex justify-between text-xs"><strong>{i + 1} · {u.unit_id}</strong><span>{u.duration_seconds}s</span></span><p className="my-2 line-clamp-3 text-xs leading-6">{u.text || u.source_text || '待编写'}</p><span className="text-[11px] text-canvas-text-muted">{videoStates.get(u.unit_id) ?? (u.needs_replan ? '需要重新规划' : u.pending_authoring ? '待编写正文' : u.generated_assets?.video_clip ? '已有视频' : '待生成')}</span></button>)}</aside>
       <div className="ui-scroll min-h-0 min-w-0 space-y-4 overflow-auto p-4">{unit ? <>
         <div className="flex flex-wrap items-center justify-between gap-2"><h3>{unit.unit_id} · {unit.duration_seconds} 秒</h3><div className="flex gap-2"><button className="ui-btn ui-btn--sm" disabled={busy || index <= 0} onClick={() => setConfirm({ action: 'reference_move', id: unit.unit_id, data: { after_unit_id: units[index - 2]?.unit_id ?? null } })}>上移</button><button className="ui-btn ui-btn--sm" disabled={busy || index >= units.length - 1} onClick={() => setConfirm({ action: 'reference_move', id: unit.unit_id, data: { after_unit_id: units[index + 1]?.unit_id } })}>下移</button><button className="ui-btn ui-btn--sm" disabled={busy} onClick={() => setConfirm({ action: 'reference_delete', id: unit.unit_id, data: {} })}>删除</button></div></div>
         <div className="grid gap-4 xl:grid-cols-2"><section className="space-y-3 rounded-lg border border-canvas-border p-4"><h4 className="text-sm">单元正文与本地参考素材</h4><p className="whitespace-pre-wrap text-sm leading-7">{unit.text || '等待编写正文'}</p>{unit.source_text && <details className="text-xs"><summary>来源原文</summary><p className="whitespace-pre-wrap leading-6">{unit.source_text}</p></details>}{unit.note && <p className="text-xs text-canvas-text-muted">{unit.note}</p>}
@@ -95,7 +99,8 @@ export default function StudioReferenceVideo({ project, episode }: { project: St
             </div>
           </div>}
         </section>
-        <section className="space-y-3 rounded-lg border border-canvas-border p-4"><h4 className="text-sm">单元成片预览</h4>{media?.url ? <video className="max-h-96 w-full rounded" src={media.url} controls preload="metadata" /> : <p className="py-12 text-center text-xs text-canvas-text-muted">暂无视频</p>}<div className="flex flex-wrap gap-2"><button className="ui-btn ui-btn--primary ui-btn--sm" disabled={busy || unit.needs_replan || unit.pending_authoring || !unit.text.trim()} onClick={() => void preflight(false)}>{media ? '重新生成视频' : '生成视频'}</button><StudioUpload scope={scope} kind="reference_video" name={unit.unit_id} label="上传本地视频作为本单元成片" accept=".mp4,.mov,.m4v,.webm" onComplete={query.refresh} /><StudioVersions scope={scope} category="reference_videos" name={unit.unit_id} artifacts={artifacts} onChange={query.refresh} /></div></section></div>
+        <section className="space-y-3 rounded-lg border border-canvas-border p-4"><h4 className="text-sm">单元成片预览</h4>{media?.url ? <video className="max-h-96 w-full rounded" src={media.url} controls preload="metadata" /> : <p className="py-12 text-center text-xs text-canvas-text-muted">暂无视频</p>}<div className="flex flex-wrap gap-2">{execution?.videoScheduling ? <StudioVideoSchedule key={unit.unit_id} scope={scope} label={media ? '重新生成视频' : '生成视频'}
+          ids={[unit.unit_id]} force={!!media} disabled={busy} onPlan={onPlan} onDone={query.refresh} /> : <button className="ui-btn ui-btn--primary ui-btn--sm" disabled={busy || unit.needs_replan || unit.pending_authoring || !unit.text.trim()} onClick={() => void preflight(false)}>{media ? '重新生成视频' : '生成视频'}</button>}<StudioUpload scope={scope} kind="reference_video" name={unit.unit_id} label="上传本地视频作为本单元成片" accept=".mp4,.mov,.m4v,.webm" onComplete={query.refresh} /><StudioVersions scope={scope} category="reference_videos" name={unit.unit_id} artifacts={artifacts} onChange={query.refresh} /></div></section></div>
         {!!offeredSeconds?.length && <p className="text-xs text-canvas-text-muted">模型时长档位：{offeredSeconds.join(' / ')} 秒</p>}
         {!!capability?.unavailable_references?.length && <p className="text-xs">待补参考图：{capability.unavailable_references.map(r => r.name).join('、')}</p>}{!!capability?.unregistered_references?.length && <p className="text-xs">待登记素材：{capability.unregistered_references.join('、')}</p>}{capability?.problem != null && <Feedback value={capability.problem} />}{!!capability?.problems?.length && <Feedback value={capability.problems} />}
       </> : !query.data?.rejected && <p className="py-12 text-center text-sm">暂无视频单元，点击“添加单元”开始。</p>}

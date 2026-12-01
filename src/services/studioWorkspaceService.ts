@@ -57,9 +57,13 @@ export async function uploadStudioLocalFile(
   }
 }
 export function workspaceError(error: unknown): string {
+  if (error === 'studio_video_account_changed') return '当前视频账号或凭据已更换，请切回原账号核对这批镜头。';
+  if (error === 'studio_video_budget_units_changed') return '额度换算已变更，请重新查看本次费用。';
+  if (error === 'studio_video_commit_pending') return '上次确认的批次仍在核对，请先在本集 Agent 中继续原批次。';
   if (error === 'studio_model_review_changed') return '模型或分辨率已变化，请重新打开生成确认。';
   if (error === 'studio_image_directory_unavailable') return '图片目录暂不可读，刷新后可重新选档。';
   if (error === 'studio_variant_required') return '当前目录仅有特殊档位，请在模型设置中选档。';
+  if (error === 'studio_task_not_cancellable') return '当前任务状态或所属账号不允许本地取消，请刷新制作进度核对原单。';
   if (error === 'studio_task_range_invalid') return '请重新选择本次制作的分集。';
   if (error === 'studio_request_too_large') return '本次制作内容过长，请减少分集或缩短制作要求。';
   if (error === 'studio_run_models_busy') return '当前任务正在使用已提交的模型，结束后可按新设置生成。';

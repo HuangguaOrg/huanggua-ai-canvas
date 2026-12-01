@@ -346,6 +346,7 @@ fn start(app: &tauri::AppHandle) -> Result<Connection, String> {
     let script = data.join("desktop_bridge.py");
     for (name, embedded) in [
         ("video_specs.py", include_str!("../../runtime/studio/video_specs.py")),
+        ("video_admission.py", include_str!("../../runtime/studio/video_admission.py")),
         ("model_directory.py", include_str!("../../runtime/studio/model_directory.py")),
         ("task_scope.py", include_str!("../../runtime/studio/task_scope.py")),
         ("legacy-media-model-ids.json", include_str!("../../runtime/studio/legacy-media-model-ids.json")),

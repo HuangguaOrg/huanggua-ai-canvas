@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyStudioTool,
   formatStudioTaskType,
+  productionStatusLabel,
+  studioTaskCounts,
   groupStudioChatTurns,
   summarizeActionSteps,
 } from '../../src/components/studio/studioChatFormatter';
-import type { StudioEntry } from '../../src/types/studio';
+import { studioBudgetUnits } from '../../src/components/studio/studioVideoBudget';
+import type { StudioEntry, StudioProductionTask } from '../../src/types/studio';
 
 describe('studioChatFormatter', () => {
   it('hides internal harness tools and translates creative tools into concise Chinese labels', () => {
@@ -166,5 +169,32 @@ describe('studioChatFormatter', () => {
     expect(formatStudioTaskType('storyboard')).toBe('分镜图');
     expect(formatStudioTaskType('character')).toBe('角色图');
     expect(formatStudioTaskType('timeline_render')).toBe('成片导出');
+  });
+});
+
+describe('分镜费用与制作进度', () => {
+  it('两个视图使用相同的当前任务和等待原因', () => {
+    const tasks: StudioProductionTask[] = ['succeeded','succeeded','succeeded','failed'].map((status, i) =>
+      ({task_id: `attempt-${i}`, task_type:'video', status, resource_id:`S${i}`}));
+    expect(studioTaskCounts(tasks)).toEqual({active:[], completed:3, total:4, showVideoLabel:false});
+    expect(studioTaskCounts([...tasks, {...tasks[0], task_type:'storyboard'}])).toEqual({
+      active:[], completed:3, total:4, showVideoLabel:true,
+    });
+    const original = {...tasks[3], wait_reason: 'check_original_order'};
+    expect(productionStatusLabel(original)).toBe('需核对原单');
+    expect(productionStatusLabel({...original, status:'queued'})).toBe('正在核对原单');
+    expect(productionStatusLabel({...original, status:'cancelled', wait_reason:'media_capacity_busy'})).toBe('已取消');
+    expect(productionStatusLabel({...original, wait_reason:'confirmation_required', video_budget:{code:'media_bounded_quote_required'}}))
+      .toBe('需授权此镜按实结算');
+  });
+
+  it('按平台的额度换算精确存储，不能向上取整、超出精度或吞掉总上限', () => {
+    expect(studioBudgetUnits('0.120002', 500000)).toBe(60001);
+    expect(studioBudgetUnits('0.120001', 500000)).toBeNull();
+    expect(studioBudgetUnits('450', null)).toBe(450);
+    expect(studioBudgetUnits('0.50', undefined)).toBeNull();
+    expect(studioBudgetUnits('-5', 500000)).toBeNull();
+    expect(studioBudgetUnits('1e2', 500000)).toBeNull();
+    expect(studioBudgetUnits('9007199254740992', 1)).toBeNull();
   });
 });
