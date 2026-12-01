@@ -170,6 +170,6 @@ macOS 隔离回放使用安装版自带的 SDK 和故障会话副本。原会话
 
 #### 同一版引擎如何随两端分发
 
-本次引擎基线为 `dee9f49848e8a627b94d529fc3af4fe0759c81f2`。macOS 与 Windows 构建各自验证已有基础资源，再应用 `runtime/studio/engine-update.patch.gz`。两份分发锁同时记录引擎提交 `6bd21bab659f6b69ffa3ebbcc9464a17a312be1f` 和压缩差量的 SHA-256。构建过程保留各系统的私有 Python、工具和原有桌面适配。发布预检逐文件核对归档，以及归档内的引擎版本标记。
+本次引擎基线为 `dee9f49848e8a627b94d529fc3af4fe0759c81f2`。macOS 与 Windows 构建各自验证已有基础资源，再应用 `runtime/studio/engine-update.patch.gz`。两份分发锁同时记录引擎提交 `660322bf9f0ca9c4e1142fbf8ec4450a5f2a3304` 和压缩差量的 SHA-256。构建过程保留各系统的私有 Python、工具和原有桌面适配。发布预检逐文件核对归档，以及归档内的引擎版本标记。
 
 复核差量时，在短剧引擎仓库用 `git diff --no-ext-diff --no-renames --unified=1` 比较上述基线与分发锁提交，路径限定为 `agent_runtime_profile alembic lib server`。将原始输出与差量文件解压内容比较。客户端专项可用引擎的私有 Python 运行 `python -B -m unittest discover -s runtime/studio -p 'test_video_admission_wire.py'`，并令 `HUANGGUA_STUDIO_ENGINE` 指向待验引擎目录。
