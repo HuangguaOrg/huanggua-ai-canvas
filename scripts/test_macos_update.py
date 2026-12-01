@@ -112,7 +112,7 @@ class MacUpdateTests(unittest.TestCase):
             chunks = [(destination / p["url"].split("/")[-1]).read_bytes() for p in index["parts"]]
             expected = gzip.decompress(archive.read_bytes())
             self.assertEqual(gzip.decompress(b"".join(chunks)), expected)
-            self.assertEqual(chunks[0][12:14], b"HG")
+            self.assertEqual(chunks[0][12:14], b"H2")
             plan = json.loads(chunks[0][16:])
             self.assertEqual(plan["tarSha256"], hashlib.sha256(expected).hexdigest())
             offset = 0

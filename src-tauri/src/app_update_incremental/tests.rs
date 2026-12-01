@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::{
     cell::RefCell,
     fs,
+    io::Write,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -50,13 +51,45 @@ fn fixture(change: impl FnOnce(&mut Value)) -> (Vec<Vec<u8>>, Vec<u8>) {
     let mut header = gzip[..10].to_vec();
     header[3] = 4;
     header.extend(((json.len() + 4) as u16).to_le_bytes());
-    header.extend(b"HG");
+    header.extend(b"H2");
     header.extend((json.len() as u16).to_le_bytes());
     header.extend(json);
     (
         vec![header, gzip[10..split].to_vec(), gzip[split..].to_vec()],
         local,
     )
+}
+
+#[test]
+fn large_reused_block_leaves_a_complete_boundary_for_the_next_part() {
+    // Incompressible data fills the output buffer repeatedly, as installed ZIP resources do.
+    let mut state = 0x1234_5678u32;
+    let mut plaintext = Vec::with_capacity(1024 * 1024);
+    for _ in 0..1024 * 1024 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        plaintext.push(state as u8);
+    }
+    let mut stream = compress_reusable_block(&plaintext).unwrap();
+    // Independent final stored block with a one-byte payload.
+    stream.extend_from_slice(&[0x01, 1, 0, 0xfe, 0xff, b'!']);
+    plaintext.push(b'!');
+    let mut decoded = Vec::new();
+    flate2::read::DeflateDecoder::new(stream.as_slice())
+        .read_to_end(&mut decoded)
+        .unwrap();
+    assert_eq!(hash(&decoded), hash(&plaintext));
+}
+
+#[test]
+fn recognizes_both_recipe_fields_and_leaves_unknown_fields_to_full_download() {
+    let (mut parts, _) = fixture(|_| {});
+    for field in [b"H2", b"HG", b"XX"] {
+        parts[0][12..14].copy_from_slice(field);
+        let parsed = Recipe::parse(&parts[0], parts.len()).unwrap();
+        assert_eq!(parsed.is_some(), field != b"XX");
+    }
 }
 
 struct Folder(PathBuf);

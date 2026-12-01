@@ -1,13 +1,13 @@
 //! An authenticated RFC 1952 extra field indexes byte-aligned DEFLATE blocks in the full update.
 //! A local block with the same signed plaintext digest can be re-encoded without fetching it.
 use crate::app_update_multipart::{valid_hash, Manifest, MAX_ARCHIVE_BYTES};
-use flate2::{read::GzDecoder, write::DeflateEncoder, Compression};
+use flate2::{read::GzDecoder, Compress, Compression, FlushCompress};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     future::Future,
-    io::{self, BufReader, Read, Seek, SeekFrom, Write},
+    io::{self, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
@@ -53,8 +53,10 @@ impl Resource {
 
 impl Recipe {
     fn parse(header: &[u8], part_count: usize) -> Result<Option<Self>, String> {
-        // Ordinary v1 gzip parts have no Huanggua extra subfield.
-        if !header.starts_with(&[0x1f, 0x8b, 8, 4]) || header.get(12..14) != Some(b"HG") {
+        // H2 lets older clients download all signed parts. HG is the original reuse recipe.
+        if !header.starts_with(&[0x1f, 0x8b, 8, 4])
+            || !matches!(header.get(12..14), Some(b"H2" | b"HG"))
+        {
             return Ok(None);
         }
         let length = |i: usize| {
@@ -145,14 +147,31 @@ fn local_block(file: &mut File, offset: u64, segment: &Segment) -> Option<Vec<u8
     if format!("{:x}", Sha256::digest(&bytes)) != segment.sha256 {
         return None;
     }
-    // SYNC_FLUSH ends at a byte boundary, leaving the member open for the next independent block.
-    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
-    encoder.write_all(&bytes).ok()?;
-    encoder.flush().ok()?;
-    let end = encoder.get_ref().len();
-    let mut compressed = encoder.finish().ok()?;
-    compressed.truncate(end);
-    Some(compressed)
+    compress_reusable_block(&bytes)
+}
+
+fn compress_reusable_block(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut encoder = Compress::new(Compression::fast(), false);
+    let mut compressed = Vec::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let offset = encoder.total_in() as usize;
+        let before = encoder.total_out();
+        encoder
+            .compress(&bytes[offset..], &mut buffer, FlushCompress::Sync)
+            .ok()?;
+        let written = (encoder.total_out() - before) as usize;
+        compressed.extend_from_slice(&buffer[..written]);
+        // A full output buffer can leave the byte-alignment marker pending.
+        // Keep the same flush mode until there is space left; the next signed block follows it.
+        let consumed = encoder.total_in() as usize;
+        if consumed == bytes.len() && written < buffer.len() {
+            return Some(compressed);
+        }
+        if written == 0 && consumed == offset {
+            return None;
+        }
+    }
 }
 
 fn replacements(root: Option<&Path>, recipe: &Recipe) -> Vec<Option<Vec<u8>>> {
