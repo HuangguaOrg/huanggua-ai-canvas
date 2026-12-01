@@ -181,7 +181,7 @@ export interface DramaAssetsSlice {
    */
   createImageNodeFromDramaAsset: (kind: DramaAssetKind, id: string) => string | null;
   loadGlobalCharacters: () => Promise<void>;
-  loadGlobalDramaAssets: () => Promise<void>;
+  loadGlobalDramaAssets: (options?: { reuseLoaded?: boolean }) => Promise<void>;
   importGlobalDramaAssets: (assets: readonly DramaAsset[], options?: DramaAssetWriteOptions) => Promise<number>;
   saveGlobalDramaAsset: (asset: DramaAsset, options?: GlobalDramaAssetSaveOptions) => Promise<boolean>;
   deleteGlobalDramaAsset: (kind: DramaAssetKind, id: string, options?: DramaAssetWriteOptions) => Promise<boolean>;
@@ -544,6 +544,7 @@ function pickSpawnPosition(nodes: Node<BaseNodeData>[]): { x: number; y: number 
 
 export const createDramaAssetsSlice: StateCreator<AppState, [], [], DramaAssetsSlice> = (set, get, api) => {
   let globalAssetsLoad: Promise<void> | undefined;
+  let loadedGlobalRoot: string | null | undefined;
   let globalAssetsImporting = false;
   return ({
   dramaAssets: emptyDramaAssetLibrary(),
@@ -1013,13 +1014,16 @@ export const createDramaAssetsSlice: StateCreator<AppState, [], [], DramaAssetsS
     }
   },
 
-  loadGlobalDramaAssets: () => {
+  loadGlobalDramaAssets: (options) => {
     if (globalAssetsLoad) return globalAssetsLoad;
     const before = get();
+    const root = before.config.baseDataDir ?? null;
+    if (options?.reuseLoaded && loadedGlobalRoot === root && !before.globalDramaAssetsError) return Promise.resolve();
     set({ globalDramaAssetsLoading: true });
     globalAssetsLoad = (async () => {
       try {
         const assets = await loadGlobalDramaAssetCards();
+        loadedGlobalRoot = root;
         set((current) => ({
           globalCharacters: mergeLoadedGlobalAssets(before.globalCharacters, current.globalCharacters,
             assets.filter((asset): asset is DramaCharacter => asset.kind === 'character')),

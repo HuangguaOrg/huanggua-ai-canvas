@@ -41,6 +41,7 @@ const huangguaAccount: Record<string, string> = {
   "登录并接入模型": "Sign in and connect models",
   "返回账号登录": "Back to sign-in",
   "账号信息仅通过 HTTPS 发送至黄瓜 AI。密码和验证码不会保存。": "Credentials are sent only to Huanggua AI over HTTPS. Passwords and codes are not saved.",
+  "设备授权会保存在本机，下次打开自动登录。密码和验证码不会保存。": "This device remembers your sign-in for the next time you open the app. Passwords and verification codes are never saved.",
   "登录即连接账号可用的文本、图片和视频模型，生成费用从黄瓜 AI 余额扣除。": "Sign in to connect available text, image and video models. Generation is charged to your Huanggua AI balance.",
   "账号或密码不正确，请重新输入。": "Incorrect account or password. Please try again.",
   "验证码不正确，请检查后重试。": "Incorrect verification code. Please try again.",
@@ -74,6 +75,7 @@ const huangguaAccount: Record<string, string> = {
   "注册账号": "Create an account",
 
   "暂时无法连接黄瓜 AI，请检查网络后重试。": "Cannot reach Huanggua AI. Check your connection and retry.",
+  "暂时无法连接黄瓜 AI，网络恢复后会自动重连。": "Cannot reach Huanggua AI. The app will reconnect automatically when the connection returns.",
   "本地凭据存储不可用，请重新打开桌面应用后重试。": "Credential storage is unavailable. Restart the desktop app and retry.",
   "登录已过期或被撤销，请重新登录。": "Your session expired or was revoked. Sign in again.",
   "本次授权已过期，请结束本次登录后重试。": "Authorization expired. End this attempt and try again.",

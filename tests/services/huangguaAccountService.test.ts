@@ -75,6 +75,8 @@ describe('Direct Huanggua authentication', () => {
     await expect(readHuangguaAccount('a'.repeat(43))).rejects.toMatchObject({ code: 'invalid_response' });
     mock.fetch.mockResolvedValueOnce(response({ ...data, services: { ...services, text: { ...services.text, api_key: 'sk-fixture-model-secret-12345' } } }));
     await expect(readHuangguaAccount('a'.repeat(43))).rejects.toMatchObject({ code: 'invalid_session' });
+    mock.fetch.mockResolvedValueOnce(response({ ...data, expires_at: Date.now() / 1000 - 1 }));
+    await expect(readHuangguaAccount('a'.repeat(43))).rejects.toMatchObject({ code: 'invalid_session' });
   });
   it('does not surface upstream secrets and fails closed on unavailable storage', async () => {
     mock.fetch.mockResolvedValue(new Response(JSON.stringify({ success: false, error: 'Bearer fixture-private-value' }), { status: 400 }));

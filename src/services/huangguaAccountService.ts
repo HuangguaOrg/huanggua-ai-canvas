@@ -144,9 +144,10 @@ export async function readHuangguaAccount(session: string): Promise<HuangguaAcco
     || typeof data.user.id !== 'number' || !Number.isSafeInteger(data.user.id) || data.user.id <= 0
     || typeof data.user.username !== 'string' || typeof data.user.name !== 'string'
     || typeof data.balance.display !== 'string' || typeof data.expires_at !== 'number'
-    || !Number.isFinite(data.expires_at) || data.expires_at <= Date.now() / 1000) {
+    || !Number.isFinite(data.expires_at)) {
     throw new HuangguaAuthError('invalid_response');
   }
+  if (data.expires_at <= Date.now() / 1000) throw new HuangguaAuthError('invalid_session');
   const connections: HuangguaModelGrant[] = [];
   if (!record(data.services)) throw new HuangguaAuthError('invalid_response');
   for (const category of ['text', 'image', 'video'] as const) {

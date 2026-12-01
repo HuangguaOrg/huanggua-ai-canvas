@@ -15,6 +15,7 @@ beforeEach(() => {
   vi.useFakeTimers(); vi.resetAllMocks(); mock.load.mockResolvedValue(null);
   mock.login.mockResolvedValue({ kind: 'authenticated', accessToken: 'fixture-dashboard-token' });
   mock.account.mockResolvedValue(snapshot()); mock.sync.mockResolvedValue({ text: 1, image: 0, video: 0 });
+  mock.revoke.mockResolvedValue(undefined); mock.clearModels.mockResolvedValue(undefined);
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
@@ -45,16 +46,24 @@ describe('Huanggua account and automatic model lifecycle', () => {
     const store = createHuangguaAccountStore(); await store.getState().startLogin('fixture', 'password');
     expect(mock.authorize).not.toHaveBeenCalled(); expect(mock.close).toHaveBeenCalledTimes(1); expect(store.getState().phase).toBe('error');
   });
-  it('removes model access before attempting remote logout, even when revocation fails', async () => {
+  it('forgets the login on this device even when remote logout fails', async () => {
     mock.load.mockResolvedValue('fixture-session-secret'); const store = createHuangguaAccountStore(); await store.getState().initialize();
     mock.clearModels.mockClear(); mock.revoke.mockRejectedValue(new HuangguaAuthError('network'));
+    mock.clear.mockImplementation(async () => { mock.load.mockResolvedValue(null); });
     await store.getState().logout();
     expect(mock.clearModels.mock.invocationCallOrder[0]).toBeLessThan(mock.revoke.mock.invocationCallOrder[0]);
-    expect(store.getState().hasSession).toBe(true); expect(store.getState().account).toBeNull(); expect(mock.clear).not.toHaveBeenCalled();
+    expect(mock.clear.mock.invocationCallOrder[0]).toBeLessThan(mock.revoke.mock.invocationCallOrder[0]);
+    expect(store.getState()).toMatchObject({ phase: 'idle', hasSession: false, account: null });
+    const reopened = createHuangguaAccountStore();
+    await reopened.getState().initialize();
+    expect(reopened.getState().hasSession).toBe(false);
+    expect(mock.account).toHaveBeenCalledTimes(1);
   });
   it('restores models from a fresh account response and removes them on expiry', async () => {
     mock.load.mockResolvedValue('fixture-session-secret'); const store = createHuangguaAccountStore(); await store.getState().initialize();
     expect(mock.sync).toHaveBeenCalledTimes(1);
+    expect(store.getState()).toMatchObject({ phase: 'connected', dialogOpen: false });
+    expect(mock.login).not.toHaveBeenCalled();
     mock.account.mockRejectedValueOnce(new HuangguaAuthError('invalid_session'));
     await vi.advanceTimersByTimeAsync(60000);
     expect(store.getState().account).toBeNull(); expect(store.getState().hasSession).toBe(false); expect(mock.clear).toHaveBeenCalled();
@@ -78,6 +87,68 @@ describe('Huanggua account and automatic model lifecycle', () => {
     await vi.advanceTimersByTimeAsync(0); store.getState().dispose();
     resolveLogin({ kind: 'authenticated', accessToken: 'fixture-dashboard-token' }); await promise;
     expect(mock.authorize).not.toHaveBeenCalled(); expect(mock.close).toHaveBeenCalledTimes(1); expect(mock.sync).not.toHaveBeenCalled();
+  });
+  it('automatically restores a saved login after launching offline', async () => {
+    mock.load.mockResolvedValue('fixture-session-secret');
+    mock.account.mockRejectedValueOnce(new HuangguaAuthError('network'));
+    const store = createHuangguaAccountStore();
+    await store.getState().initialize();
+    expect(store.getState()).toMatchObject({ phase: 'error', error: 'network', hasSession: true, dialogOpen: true });
+    expect(mock.sync).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(store.getState()).toMatchObject({ phase: 'connected', error: null, dialogOpen: false });
+    expect(mock.login).not.toHaveBeenCalled();
+    expect(mock.clear).not.toHaveBeenCalled();
+  });
+  it('keeps a verified account during an outage and reconnects when the device comes online', async () => {
+    const browser = new EventTarget();
+    vi.stubGlobal('window', browser);
+    mock.load.mockResolvedValue('fixture-session-secret');
+    const store = createHuangguaAccountStore();
+    await store.getState().initialize();
+    mock.account.mockRejectedValueOnce(new HuangguaAuthError('network')).mockRejectedValueOnce(new HuangguaAuthError('network'));
+    await vi.advanceTimersByTimeAsync(65000);
+    expect(store.getState()).toMatchObject({ phase: 'connected', account: { id: 1 }, modelCounts: { text: 1 }, error: 'network', dialogOpen: false });
+    expect(mock.clearModels).toHaveBeenCalledTimes(1); // Startup cleanup only.
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(mock.account).toHaveBeenCalledTimes(3);
+    browser.dispatchEvent(new Event('online'));
+    browser.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().error).toBeNull();
+    expect(mock.account).toHaveBeenCalledTimes(4);
+    store.getState().dispose();
+  });
+  it('retires an expired account even while offline', async () => {
+    const expiresAt = Date.now() + 63000;
+    const initial = snapshot();
+    initial.account.expiresAt = expiresAt;
+    mock.account.mockResolvedValueOnce(initial).mockRejectedValue(new HuangguaAuthError('network'));
+    mock.load.mockResolvedValue('fixture-session-secret');
+    const store = createHuangguaAccountStore();
+    await store.getState().initialize();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(store.getState().phase).toBe('connected');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(store.getState()).toMatchObject({ phase: 'error', hasSession: false, account: null, error: 'invalid_session' });
+    expect(mock.clear).toHaveBeenCalledOnce();
+    expect(mock.account).toHaveBeenCalledTimes(2);
+  });
+  it('does not let a late refresh sign the user back in after logout', async () => {
+    mock.load.mockResolvedValue('fixture-session-secret');
+    const store = createHuangguaAccountStore();
+    await store.getState().initialize();
+    let resolve!: (value: ReturnType<typeof snapshot>) => void;
+    mock.account.mockReturnValueOnce(new Promise(r => { resolve = r; }));
+    const refresh = store.getState().refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    await store.getState().logout();
+    resolve(snapshot());
+    await refresh;
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(store.getState()).toMatchObject({ phase: 'idle', hasSession: false, account: null });
+    expect(mock.sync).toHaveBeenCalledOnce();
+    expect(mock.account).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -114,11 +185,12 @@ describe('explicit model refresh and every login', () => {
     let resolve!: (value: ReturnType<typeof snapshot>) => void;
     mock.account.mockReturnValueOnce(new Promise(r => { resolve = r; }));
     const first = store.getState().refresh();
-    await store.getState().refresh();
+    const second = store.getState().refresh();
+    expect(second).toBe(first);
     expect(store.getState().busy).toBe(true);
     const updated = snapshot(); updated.connections[0].models = ['gpt-new', 'gpt-second'];
     mock.sync.mockResolvedValueOnce({ text: 2 }); resolve(updated);
-    await first;
+    await Promise.all([first, second]);
     expect(mock.account).toHaveBeenCalledTimes(2);
     expect(mock.sync).toHaveBeenLastCalledWith(updated.connections, expect.any(Function));
     expect(store.getState().modelCounts.text).toBe(2);
