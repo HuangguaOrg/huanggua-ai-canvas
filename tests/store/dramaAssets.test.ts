@@ -397,6 +397,19 @@ describe('全局创作资产作用域与异步保存', () => {
     expect(useAppStore.getState().globalDramaAssetsError).toBeNull();
   });
 
+  it('打开资产面板复用已读目录，切换资料目录后重新读取', async () => {
+    const load = useAppStore.getState().loadGlobalDramaAssets;
+    globalDramaMocks.loadGlobalDramaAssetCards.mockResolvedValueOnce([scene()]);
+    await load();
+    await load({ reuseLoaded: true });
+    expect(globalDramaMocks.loadGlobalDramaAssetCards).toHaveBeenCalledOnce();
+    expect(useAppStore.getState().globalScenes).toEqual([scene()]);
+
+    useAppStore.setState(state => ({ config: { ...state.config, baseDataDir: '/fixture/new-root' } }));
+    await load({ reuseLoaded: true });
+    expect(globalDramaMocks.loadGlobalDramaAssetCards).toHaveBeenCalledTimes(2);
+  });
+
   it('绑定从真实源节点捕获文件身份，切换项目拒绝迟到写回', async () => {
     const original = scene();
     useAppStore.setState({ globalScenes: [original], nodes: [{ id: 'image-source', type: 'source-image',

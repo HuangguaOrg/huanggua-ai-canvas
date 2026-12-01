@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowRight, Check, LoaderCircle, ShieldCheck, UserPlus } from 'lucide-react';
 import { useT } from '../../i18n';
 import { HUANGGUA_ORIGIN } from '../../services/huangguaAccountService';
+import { isTauriEnv } from '../../services/fs/core';
 import { useHuangguaAccountStore } from '../../store/useHuangguaAccountStore';
 import { openExternal } from '../settings/providerConnection/providerConnectionShared';
 import ModalOverlay from '../shared/ModalOverlay';
@@ -69,7 +70,8 @@ export default function HuangguaAccountDialog() {
           : verifying ? '输入验证器中的动态验证码或恢复码，完成客户端登录。' : '使用黄瓜 AI 账号登录，自动接入可用模型，无需填写 API Key。')}</p>
 
         {(state.error || state.notice) && <p role={state.error ? 'alert' : 'status'} className="mt-5 rounded-lg border border-canvas-border bg-canvas-hover p-3 text-xs leading-6 text-canvas-text">
-          {t(MESSAGES[state.error || state.notice || ''] || MESSAGES.unavailable)}
+          {t(state.hasSession && state.error === 'network' ? '暂时无法连接黄瓜 AI，网络恢复后会自动重连。'
+            : MESSAGES[state.error || state.notice || ''] || MESSAGES.unavailable)}
         </p>}
 
         {connected && <div className="my-6 rounded-xl border border-canvas-border bg-canvas-card p-5" data-mcp-sensitive="true">
@@ -113,13 +115,15 @@ export default function HuangguaAccountDialog() {
         {state.busy && <p role="status" className="mb-4 flex items-center gap-2 text-xs text-canvas-text-secondary"><LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" />{t('正在连接…')}</p>}
         <div className="flex flex-col gap-2">
           {connected ? <button type="button" className="ui-btn ui-btn--primary ui-btn--lg w-full" onClick={close}>{t('进入画布')}<ArrowRight size={15} /></button>
-            : state.hasSession && <button type="button" className="ui-btn ui-btn--primary ui-btn--lg w-full" disabled={state.busy} onClick={() => void state.refresh()}>{t('重试连接')}</button>}
-          {state.hasSession && <button type="button" className="ui-btn ui-btn--ghost w-full" disabled={state.busy} onClick={() => void state.logout()}>{t(connected ? '退出登录' : '结束本次登录')}</button>}
+            : state.hasSession && state.error !== 'storage' && <button type="button" className="ui-btn ui-btn--primary ui-btn--lg w-full" disabled={state.busy} onClick={() => void state.refresh()}>{t('重试连接')}</button>}
+          {state.hasSession && <button type="button" className="ui-btn ui-btn--ghost w-full" disabled={state.phase === 'starting'} onClick={() => void state.logout()}>{t(connected ? '退出登录' : '结束本次登录')}</button>}
           {!connected && <button type="button" className="ui-btn ui-btn--ghost w-full" onClick={() => void openExternal(REGISTER_URL)}>
             <UserPlus size={15} aria-hidden="true" />{t('注册账号')}
           </button>}
         </div>
-        <p className="mt-6 text-[11px] leading-5 text-canvas-text-muted">{t('账号信息仅通过 HTTPS 发送至黄瓜 AI。密码和验证码不会保存。')}</p>
+        <p className="mt-6 text-[11px] leading-5 text-canvas-text-muted">{t(isTauriEnv()
+          ? '设备授权会保存在本机，下次打开自动登录。密码和验证码不会保存。'
+          : '账号信息仅通过 HTTPS 发送至黄瓜 AI。密码和验证码不会保存。')}</p>
         <p className="mt-2 text-[11px] leading-5 text-canvas-text-muted">{t('登录即连接账号可用的文本、图片和视频模型，生成费用从黄瓜 AI 余额扣除。')}</p>
       </section>
     </div>

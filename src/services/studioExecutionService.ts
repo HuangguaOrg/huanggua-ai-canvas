@@ -21,45 +21,50 @@ export function studioError(error: unknown): string {
   return typeof error === 'string' && /^studio_[a-z_]+$/.test(error) ? error : 'studio_execution_failed';
 }
 const imports = new Map<string, StudioArtifact>();
-let polling = false;
+let pollingEpoch: number | undefined;
 let retryImports = false;
 let importEpoch: number | undefined;
 /** Imports receipts and wakes explicitly queued, never-dispatched messages. Unknown acknowledgements require manual recovery. */
-export async function pollStudioExecutions(options?: { retryImports?: boolean }): Promise<void> {
+export async function pollStudioExecutions(options?: { retryImports?: boolean; historyOnly?: boolean }): Promise<void> {
   if (options?.retryImports) retryImports = true;
-  if (polling || useAppStore.getState().studioConnection !== 'ready') return;
-  polling = true;
-  const epoch = useAppStore.getState().studioEpoch;
+  const { studioEpoch: epoch, studioConnection, studioDraft: draft } = useAppStore.getState();
+  if (pollingEpoch === epoch || (!options?.historyOnly && studioConnection !== 'ready')) return;
+  const isCurrent = () => useAppStore.getState().studioEpoch === epoch;
+  pollingEpoch = epoch;
   if (retryImports || importEpoch !== epoch) imports.clear();
   retryImports = false;
   importEpoch = epoch;
   try {
-    const draft = useAppStore.getState().studioDraft;
     for (const project of draft.projects) for (const episode of project.episodes) {
+      if (!isCurrent()) return;
       const key = `${project.id}/${episode.id}`;
       try {
         const result = await studioRequest<StudioExecution>('poll', { projectId: project.id, episodeId: episode.id, historyLimit: useAppStore.getState().studioHistoryLimits?.[key] ?? 100 });
-        if (useAppStore.getState().studioEpoch !== epoch) return;
+        if (!isCurrent()) return;
         while (result.artifactCursor) {
           const page = await studioRequest<Pick<StudioExecution, 'artifacts' | 'artifactCursor'>>('poll', {
             projectId: project.id, episodeId: episode.id, artifactCursor: result.artifactCursor,
           });
-          if (useAppStore.getState().studioEpoch !== epoch) return;
+          if (!isCurrent()) return;
           result.artifacts.push(...page.artifacts);
           result.artifactCursor = page.artifactCursor;
         }
         for (const artifact of result.artifacts) {
-          if (useAppStore.getState().studioEpoch !== epoch) return;
           const known = imports.get(artifact.id);
           if (known?.imported && known.url && await isStudioArtifactAvailable(known.url).catch(() => false)) {
+            if (!isCurrent()) return;
             Object.assign(artifact, { url: known.url, imported: true }); continue;
           }
+          if (!isCurrent()) return;
           try {
             const url = await importStudioArtifact(result.project, artifact.id);
+            if (!isCurrent()) return;
             Object.assign(artifact, { imported: true, url }); imports.set(artifact.id, { ...artifact });
           } catch { artifact.importError = true; }
         }
-        if (useAppStore.getState().studioEpoch === epoch) useAppStore.getState().updateStudioExecution(key, result);
+        if (!isCurrent()) return;
+        useAppStore.getState().updateStudioExecution(key, result);
+        if (options?.historyOnly) continue;
         const latest = useAppStore.getState();
         const waiting = latest.studioDraft.projects.find(p => p.id === project.id)?.episodes.find(e => e.id === episode.id)?.submission;
         if (latest.studioEpoch === epoch && waiting?.waitingForIdle && latest.studioDeferredIds?.[key] === waiting.requestId && !latest.studioSubmitting[key]
@@ -67,14 +72,16 @@ export async function pollStudioExecutions(options?: { retryImports?: boolean })
           await latest.runStudio(waiting.models, true, { projectId: project.id, episodeId: episode.id, waitingId: waiting.requestId });
         }
       } catch (error) {
-        if (useAppStore.getState().studioEpoch !== epoch) return;
+        if (!isCurrent()) return;
         const previous = useAppStore.getState().studioExecutions[key];
         if (previous) useAppStore.getState().updateStudioExecution(key, { ...previous, error: studioError(error) });
       }
     }
   } finally {
-    polling = false;
-    if (retryImports) void pollStudioExecutions();
+    if (pollingEpoch === epoch) {
+      pollingEpoch = undefined;
+      if (retryImports) void pollStudioExecutions();
+    }
   }
 }
 export async function submitStudio(projectId: string, episodeId: string, selectedModels: Record<string, string>, retry = false): Promise<void> {

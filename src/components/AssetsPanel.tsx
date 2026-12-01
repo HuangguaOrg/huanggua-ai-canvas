@@ -633,8 +633,8 @@ export default function AssetsPanel() {
   }, [assetsPanelOpen, isFileTab, loadFiles, loadTags]);
 
   useEffect(() => {
-    if (assetsPanelOpen && visibleTab === 'permanent') void loadGlobalDramaAssets().catch(() => {});
-  }, [assetsPanelOpen, visibleTab, loadGlobalDramaAssets]);
+    if (assetsPanelOpen && visibleTab === 'permanent') void loadGlobalDramaAssets({ reuseLoaded: true }).catch(() => {});
+  }, [assetsPanelOpen, visibleTab, baseDataDir, loadGlobalDramaAssets]);
 
   const handleCreateSubfolder = async (selection: AssetFolderSelection, name: string) => {
     if (folderOperationRef.current) throw new Error('请等待当前目录操作完成');

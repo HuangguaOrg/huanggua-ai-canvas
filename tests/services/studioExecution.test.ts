@@ -115,6 +115,33 @@ describe('ArcReel execution delivery', () => {
     expect(mocks.state.studioExecutions['project/episode'].artifacts[0].imported).toBe(true);
     expect(mocks.invoke.mock.calls.every(([,args]) => args.operation === 'poll')).toBe(true);
   });
+  it('preloads saved artifacts without connecting or dispatching a queued message', async () => {
+    mocks.state.studioConnection = 'idle';
+    mocks.state.studioSubmitting = {};
+    mocks.state.studioDeferredIds = { 'project/episode': 'waiting' };
+    mocks.state.runStudio = vi.fn();
+    const episode = mocks.state.studioDraft.projects[0].episodes[0];
+    episode.submission = { requestId: 'waiting', models: {}, episodeTitle: 'EP01', sourceText: '', content: 'previous brief', waitingForIdle: true };
+    mocks.invoke.mockResolvedValueOnce({ ...execution(), artifacts: [{ id: 'saved-image', name: 'image.png', kind: 'image', size: 10 }] });
+    mocks.importArtifact.mockResolvedValueOnce('asset://localhost/preloaded');
+    await pollStudioExecutions({ historyOnly: true });
+    expect(mocks.state.studioExecutions['project/episode'].artifacts[0].url).toBe('asset://localhost/preloaded');
+    expect(mocks.invoke).toHaveBeenCalledOnce();
+    expect(mocks.invoke).toHaveBeenCalledWith('studio_request', expect.objectContaining({ operation: 'poll' }));
+    expect(mocks.state.runStudio).not.toHaveBeenCalled();
+  });
+  it('keeps a new account preload independent of a late result from the old account', async () => {
+    mocks.state.studioConnection = 'idle';
+    let resolve!: (value: StudioExecution) => void;
+    mocks.invoke.mockReturnValueOnce(new Promise(r => { resolve = r; }));
+    const previous = pollStudioExecutions({ historyOnly: true });
+    mocks.state.studioEpoch++;
+    await pollStudioExecutions({ historyOnly: true });
+    resolve({ ...execution(), project: 'old-project' });
+    await previous;
+    expect(mocks.state.updateStudioExecution).toHaveBeenCalledOnce();
+    expect(mocks.state.studioExecutions['project/episode'].project).toBe('engine-project');
+  });
   it('does not deliver a late result after account disconnect', async () => {
     mocks.invoke.mockImplementation(async () => { mocks.state.studioEpoch++; return execution(); });
     await pollStudioExecutions();
