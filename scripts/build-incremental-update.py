@@ -26,6 +26,7 @@ import subprocess
 import tempfile
 import urllib.error
 import urllib.request
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RESOURCES = ROOT / "src-tauri/resources"
@@ -39,6 +40,7 @@ CHANNEL = f"https://gitee.com/{GITEE_REPO}/releases/download"
 GITEE_ASSET_LIMIT_BYTES = 100 * 1024 * 1024
 # Installer resources compared against the baseline; everything else is always shipped.
 TRACKED = ("huanggua-studio.zip", "huanggua-studio.json", "director-desk.tar.gz")
+STUDIO_ARCHIVE = "huanggua-studio.zip"
 RESOURCE = re.compile(r'^\s*File /a "/oname=([^"]+)" "([^"]+)"\s*$')
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
@@ -72,7 +74,7 @@ def load_baseline():
             or not all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for v in resources.values()):
         raise ValueError("Invalid update baseline")
     stable(baseline.get("version"))
-    return baseline["version"], resources, canonical_id(resources)
+    return baseline["version"], resources, canonical_id(resources), baseline.get("studioRuntimeRange")
 
 
 def replace_once(source, old, new):
@@ -105,7 +107,7 @@ def fetch_remote_feed(endpoints=FEED_ENDPOINTS):
     raise RuntimeError(f"Could not read previous latest.json from Gitee endpoints {endpoints}: {last_error}")
 
 
-def carried_from_previous(version, base_version, base_id, feed_path):
+def previous_delta(version, base_version, base_id, feed_path):
     if feed_path:
         feed = json.loads(feed_path.read_bytes())
     else:
@@ -116,7 +118,7 @@ def carried_from_previous(version, base_version, base_id, feed_path):
     names = history.get("carriedResources")
     if history.get("baseSha256") != base_id or not isinstance(names, list) or not all(isinstance(n, str) for n in names):
         raise ValueError("Previous release history is missing or incompatible")
-    return set(names)
+    return history
 
 
 def plan_resources(current, baseline, carried):
@@ -127,20 +129,86 @@ def plan_resources(current, baseline, carried):
     return reuse, sorted(current.keys() - reuse.keys())
 
 
-def build_patch(source, stage, output, reuse):
+def read_range(stream, size):
+    while size:
+        block = stream.read(min(size, 1024**2))
+        if not block:
+            raise ValueError("Truncated studio runtime range")
+        yield block
+        size -= len(block)
+
+
+def studio_range(archive):
+    # pack-studio-runtime.py writes the Git and Python entries last in the Windows ZIP.
+    with zipfile.ZipFile(archive) as package:
+        entries = package.infolist()
+        first = next((i for i, e in enumerate(entries) if e.filename.startswith(("git/", "python/"))), None)
+        if first is None or not all(e.filename.startswith(("git/", "python/")) for e in entries[first:]):
+            return None
+        start, end = entries[first].header_offset, package.start_dir
+    checksum = hashlib.sha256()
+    with archive.open("rb") as stream:
+        stream.seek(start)
+        for block in read_range(stream, end - start):
+            checksum.update(block)
+    return start, end, {"bytes": end - start, "sha256": checksum.hexdigest()}
+
+
+def stage_studio_patch(archive, baseline_range, history, stage):
+    if not baseline_range or (STUDIO_ARCHIVE in history["carriedResources"]
+                              and history.get("studioRuntimeRange") != baseline_range):
+        return None
+    region = studio_range(archive)
+    if not region or region[2] != baseline_range:
+        return None
+    start, end, _ = region
+    with archive.open("rb") as stream:
+        with (stage / "studio-head.bin").open("wb") as head:
+            head.writelines(read_range(stream, start))
+        stream.seek(end)
+        with (stage / "studio-tail.bin").open("wb") as tail:
+            shutil.copyfileobj(stream, tail)
+    return baseline_range
+
+
+# Insert the verified archive at the same point as the full installer's File instruction.
+# Copy to a sibling first so replacement is atomic even when TEMP is on a different drive.
+INSTALL_STUDIO = r'''  Push $0
+  Push $1
+  ClearErrors
+  GetTempFileName $0 "$OUTDIR"
+  IfErrors hg_studio_failed
+  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\studio-ready.zip", w r0, i 0) i.r1'
+  StrCmp $1 0 hg_studio_cleanup
+  System::Call 'kernel32::MoveFileExW(w r0, w "$OUTDIR\huanggua-studio.zip", i 9) i.r1'
+  StrCmp $1 0 hg_studio_cleanup hg_studio_done
+  hg_studio_cleanup:
+  Delete "$0"
+  hg_studio_failed:
+  SetErrorLevel 2
+  Abort "Unable to install the verified studio runtime."
+  hg_studio_done:
+  Pop $1
+  Pop $0'''
+
+
+def build_patch(source, stage, output, reuse, studio=None, studio_hash=None):
     paths = set()
     lines = []
+    omitted = set(reuse) | ({STUDIO_ARCHIVE} if studio else set())
     for line in source.read_text(encoding="utf-8-sig").splitlines():
         match = RESOURCE.fullmatch(line)
         if match:
             name = match[1].replace("\\", "/").replace("$$", "$")
-            if name in reuse:
+            if name in omitted:
                 if name in paths or PureWindowsPath(name).drive or any(x in ("", ".", "..") for x in name.split("/")) or any(c in name for c in '\t\r\n:'):
                     raise ValueError("Invalid or duplicate resource destination")
                 paths.add(name)
+                if name == STUDIO_ARCHIVE and studio:
+                    lines.append(INSTALL_STUDIO)
                 continue
         lines.append(line)
-    if paths != reuse.keys():
+    if paths != omitted:
         raise ValueError("Generated NSIS file list differs from the tracked resources")
     inventory = stage / "reuse.tsv"
     inventory.write_text("".join(f"{reuse[name]}\t{name}\n" for name in sorted(reuse)), encoding="utf-8")
@@ -152,6 +220,14 @@ def build_patch(source, stage, output, reuse):
     Abort "Open HuangGuaAI and use Check for updates."
   ${EndIf}
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"''')
+    studio_inputs = ""
+    studio_args = ""
+    if studio:
+        studio_inputs = "".join(
+            f'  File "/oname=$PLUGINSDIR\\{filename}" "{nsis_path(stage / filename)}"\n'
+            for filename in ("studio-head.bin", "studio-tail.bin")
+        )
+        studio_args = f' -StudioBytes {studio["bytes"]} -StudioHash {studio_hash}'
     guard = f'''Section "Verify unchanged resources"
   ReadRegStr $0 HKCU "Software\\Huanggua AI\\$(^Name)" ""
   StrCmp $0 "" invalid_update_base
@@ -161,8 +237,8 @@ def build_patch(source, stage, output, reuse):
   InitPluginsDir
   File "/oname=$PLUGINSDIR\\reuse.tsv" "{nsis_path(inventory)}"
   File "/oname=$PLUGINSDIR\\verify.ps1" "{nsis_path(ROOT / 'scripts/verify-update-base.ps1')}"
-  DetailPrint "正在校验本机短剧和导演台资源，请稍候。"
-  nsExec::ExecToStack '"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\\verify.ps1" "$INSTDIR" "$PLUGINSDIR\\reuse.tsv"'
+{studio_inputs}  DetailPrint "正在校验本机短剧和导演台资源，请稍候。"
+  nsExec::ExecToStack '"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\\verify.ps1" "$INSTDIR" "$PLUGINSDIR\\reuse.tsv"{studio_args}'
   Pop $0
   Pop $1
   StrCmp $0 0 valid_update_base
@@ -194,7 +270,11 @@ def sign(path):
 
 def write_baseline(version):
     resources = current_resources()
-    BASELINE_FILE.write_text(json.dumps({"schemaVersion": 2, "version": version, "resources": resources}, indent=2) + "\n", encoding="utf-8")
+    baseline = {"schemaVersion": 2, "version": version, "resources": resources}
+    region = studio_range(RESOURCES / STUDIO_ARCHIVE)
+    if region:
+        baseline["studioRuntimeRange"] = region[2]
+    BASELINE_FILE.write_text(json.dumps(baseline, indent=2) + "\n", encoding="utf-8")
     print(f"Update baseline written for {version}: {canonical_id(resources)}")
 
 
@@ -214,7 +294,7 @@ def main():
         return
     if args.out is None:
         parser.error("--out is required")
-    base_version, baseline, base_id = load_baseline()
+    base_version, baseline, base_id, baseline_range = load_baseline()
     if stable(version) < stable(base_version):
         raise ValueError("This release predates the update baseline")
     current = current_resources()
@@ -224,6 +304,7 @@ def main():
         raise ValueError("Choose a new output location")
     with tempfile.TemporaryDirectory(dir=out) as temp:
         stage = Path(temp)
+        studio = None
         if version == base_version:
             if current != baseline:
                 raise ValueError("Baseline release resources differ from update-baseline.json; rerun --write-baseline")
@@ -247,10 +328,15 @@ def main():
             for field, value in {"VERSION": version, "PRODUCTNAME": "黄瓜 AI 画布", "BUNDLEID": "com.huanggua.canvas", "ARCH": "x64", "INSTALLMODE": "currentUser"}.items():
                 if not re.search(rf'^!define {field} "{re.escape(value)}"$', header, re.M):
                     raise ValueError("Expected matching standard x64 installer, field " + field)
-            reuse, carried = plan_resources(current, baseline, carried_from_previous(version, base_version, base_id, args.previous_feed))
+            history = previous_delta(version, base_version, base_id, args.previous_feed)
+            reuse, carried = plan_resources(current, baseline, set(history["carriedResources"]))
+            if STUDIO_ARCHIVE in carried:
+                studio = stage_studio_patch(RESOURCES / STUDIO_ARCHIVE, baseline_range, history, stage)
             name = f"HuangGuaAI-{version}-windows-x64-update.exe"
             payload = stage / name
-            build_patch(source, stage, payload, reuse)
+            build_patch(source, stage, payload, reuse, studio, current[STUDIO_ARCHIVE])
+            if args.download_url_base.startswith("https://gitee.com/") and payload.stat().st_size > GITEE_ASSET_LIMIT_BYTES:
+                raise ValueError("Windows update exceeds the 100 MiB Gitee attachment limit")
             signature = sign(payload)
             print(f"Reused {len(reuse)} resources: {sorted(reuse)}")
         download_base = args.download_url_base.rstrip("/")
@@ -269,6 +355,8 @@ def main():
                 }
             },
         }
+        if studio:
+            feed["huangguaDelta"]["studioRuntimeRange"] = studio
         (stage / "latest.json").write_text(json.dumps(feed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         outputs = [stage / "latest.json"] if payload is None else [payload, signature, stage / "latest.json"]
         for file in outputs:

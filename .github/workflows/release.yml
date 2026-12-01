@@ -253,6 +253,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Signing or checksumming Windows release installer failed' }
           Get-ChildItem -LiteralPath $releaseOut | Format-Table Name, Length
           Get-ChildItem -LiteralPath $updateOut | Format-Table Name, Length
+      - name: Verify signed Windows studio runtime upgrade from the previous release
+        if: env.IS_RELEASE == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/test-windows-studio-update.ps1 -UpdateDir (Join-Path $env:RUNNER_TEMP 'windows-gitee-update')
       - name: Package test Windows installer
         if: env.IS_RELEASE != 'true'
         shell: pwsh
