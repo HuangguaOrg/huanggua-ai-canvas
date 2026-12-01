@@ -17,6 +17,7 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import { useT } from '../../i18n';
 import type { StudioAttachment, StudioEpisode, StudioProject, StudioQuestion } from '../../types/studio';
+import StudioVideoSchedule from './StudioVideoSchedule';
 import StudioTaskModelSettings from './StudioTaskModelSettings';
 import { studioModelKinds, studioTargets, taskModel } from '../../services/studioTaskModels';
 import StudioSessions, { StudioSessionHeaderActions } from './StudioSessions';
@@ -26,19 +27,11 @@ import { studioWorkspace, workspaceError } from '../../services/studioWorkspaceS
 import { useWorkspaceQuery } from './useWorkspaceQuery';
 import { hasProjectStyleConfigured } from './styleTemplates';
 import {
-  formatStudioTaskType,
+  formatStudioTaskType, productionStatusLabel, studioTaskCounts,
   groupStudioChatTurns,
   summarizeActionSteps,
   type StudioToolStep,
 } from './studioChatFormatter';
-
-const TASK_STATUS_LABELS: Record<string, string> = {
-  queued: '排队中',
-  running: '执行中',
-  succeeded: '已完成',
-  failed: '失败',
-  cancelled: '已取消',
-};
 
 const QUICK_PROMPTS = [
   '拆解所选分集的分镜脚本与剧情规划',
@@ -157,8 +150,7 @@ export default function StudioAgentPanel({
     : missing ? '原模型或档位已下架，请重新选择。' : needsVariant ? '当前目录仅有特殊档位，请在模型设置中选档。' : '';
   const running = state.execution?.status === 'running' || Boolean(state.submitting);
   const tasks = state.execution?.tasks ?? [];
-  const activeTasks = tasks.filter(task => ['queued', 'running'].includes(task.status));
-  const succeededTasksCount = tasks.filter(task => task.status === 'succeeded').length;
+  const { active: activeTasks, completed: succeededTasksCount, total, showVideoLabel } = studioTaskCounts(tasks);
   const entries = useMemo(() => state.execution?.entries ?? [], [state.execution?.entries]);
   const turns = useMemo(
     () => groupStudioChatTurns(entries, state.execution?.draft, running),
@@ -398,24 +390,26 @@ export default function StudioAgentPanel({
         })}
       </div>
 
+      {state.execution?.pendingVideo && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-canvas-border px-3 py-2 text-xs">
+        <span>{state.execution.pendingVideo.resumeConfirmed ? '上次已确认的分镜批次' : state.execution.pendingVideo.kind === 'budget_amendment' ? '有镜头等待确认费用' : '分镜待核对'}</span>
+        <StudioVideoSchedule key={state.execution.pendingVideo.request_id} scope={scope} pending={state.execution.pendingVideo}
+          label={state.execution.pendingVideo.resumeConfirmed ? '继续原批次' : '核对分镜与费用'} />
+      </div>}
       {tasks.length > 0 && (
         <details className="shrink-0 border-t border-canvas-border text-xs">
           <summary className="flex cursor-pointer select-none items-center gap-2 px-3.5 py-2 text-[11px] text-canvas-text-secondary hover:bg-canvas-hover/50">
             <ChevronDown size={12} className="shrink-0" />
             <span className="font-medium">{t('制作任务')}</span>
             <span className="ml-auto inline-flex items-center gap-1.5 text-canvas-text-muted">
-              {activeTasks.length > 0 ? (
+              {activeTasks.length > 0 && (
                 <>
                   <Loader2 size={11} className="animate-spin text-[var(--brand-light)]" />
                   <span>
                     {activeTasks.length} {t('执行中')}
                   </span>
                 </>
-              ) : (
-                <span>
-                  {succeededTasksCount}/{tasks.length} {t('已完成')}
-                </span>
               )}
+              <span>{showVideoLabel && t('镜头视频') + ' '}{succeededTasksCount}/{total} {t('已完成')}</span>
             </span>
           </summary>
           <div className="ui-scroll max-h-36 space-y-1.5 overflow-y-auto px-3.5 pb-2.5">
@@ -440,9 +434,9 @@ export default function StudioAgentPanel({
                         : 'text-canvas-text-muted'
                   }
                 >
-                  {t(TASK_STATUS_LABELS[task.status] ?? task.status)}
+                  {t(productionStatusLabel(task))}
                 </span>
-                {task.status === 'queued' && (
+                {(task.cancellable ?? (task.status === 'queued')) && (
                   <button
                     type="button"
                     className="ui-btn ui-btn--ghost ui-btn--sm px-1.5 text-[10px]"

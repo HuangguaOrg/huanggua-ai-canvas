@@ -22,10 +22,13 @@ def bridge_functions(**values):
     for node in tree.body:
         node.decorator_list = []
     import video_specs
+    import video_admission
     import task_scope
     from model_directory import image_directory
     aliases = json.loads(source.with_name('legacy-media-model-ids.json').read_text(encoding='utf-8'))
     scope = {'json': json, 're': re, 'asyncio': asyncio, 'Request': object, 'video_specs': video_specs,
+             'video_admission': video_admission, 'video_admission_supported': None,
+             'video_account_scope': None, 'install_video_batch_approver': None,
              'legacy_media_ids': aliases, 'image_display': {}, 'image_directory_owner': None,
              'image_directory_unavailable': False, 'image_directory': image_directory,
              'task_episodes': task_scope.task_episodes, 'project_busy': task_scope.project_busy,

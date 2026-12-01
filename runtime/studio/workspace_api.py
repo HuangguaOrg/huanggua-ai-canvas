@@ -387,6 +387,182 @@ def segment(value):
     return quote(value, safe='')
 
 
+SCHEDULE_ACTIONS = {'video_schedule_preview', 'video_schedule_commit'}
+
+
+async def video_schedule(name, body, client, *, stage, confirmation_proof=None):
+    action = stage
+    data = body.get('data', {})
+    if action not in ('preview', 'confirm', 'submit') or not isinstance(data, dict):
+        raise ValueError('studio_invalid_request')
+    fields = {'ids', 'force', 'request_id', 'plan_revision', 'confirmed_request_durations', 'expected_revision', 'supersedes_request_id'}
+    if action == 'preview' and body['action'] == 'video_schedule_preview' and 'expected_revision' not in data:
+        # A draft may predate an Agent edit. Let the user review the current plan before consent.
+        fields.discard('plan_revision')
+    if action == 'confirm':
+        fields.update(('max_total_units', 'actual_cost_shots', 'review_token'))
+    if action == 'submit':
+        fields.add('confirmation_id')
+    if action == 'confirm' and not confirmation_proof:
+        raise ValueError('studio_operation_denied')
+    result = await diagnostic_request(client, 'POST', f"projects/{name}/episodes/{body['_episode']}/videos/scheduling/{action}",
+        {k: data[k] for k in fields if k in data}, headers={'X-Studio-Video-Confirmation': confirmation_proof} if action == 'confirm' else None)
+    return result
+
+
+async def review_video_schedule(name, body, client, connect, prepare, read_binding, write_binding, *,
+                                quota_per_usd, account_scope, confirmation_proof):
+    """A lost desktop acknowledgement resumes the recorded consent in its original episode."""
+    key = body['_binding']
+    binding = read_binding(key)
+    if not account_scope():
+        await connect()
+    owner = account_scope()
+    if not owner:
+        raise ValueError('studio_login_required')
+    commits = binding.setdefault('videoCommits', {})
+    saved = commits.get(owner)
+    data = body.get('data', {})
+    if not isinstance(data, dict) or not isinstance(data.get('request_id'), str) or not 1 <= len(data['request_id']) <= 128:
+        raise ValueError('studio_invalid_request')
+    previewing = body['action'] == 'video_schedule_preview'
+    if any(grant.get('request_id') == data['request_id'] for key, grant in commits.items() if key != owner):
+        raise ValueError('studio_video_account_changed')
+    if saved and not previewing:
+        if saved['request_id'] != data['request_id']:
+            raise ValueError('studio_video_commit_pending')
+        body['data'] = data = saved
+        if saved.get('needs_confirmation'):
+            await connect()
+            if owner != account_scope() or saved.get('reviewedAccount') != owner:
+                raise ValueError('studio_video_account_changed')
+    else:
+        # Original orders only need the owning account and their original receipt.
+        amend = type(data.get('expected_revision')) is int and data['expected_revision'] > 0
+        if amend:
+            await connect()
+            if owner != account_scope():
+                raise ValueError('studio_video_account_changed')
+        prior = await video_schedule(name, body, client, stage='preview')
+        if prior.get('rejected'):
+            return prior
+        all_original = all(t.get('status') in ('active', 'recover', 'reconcile', 'reuse') for t in prior.get('targets', []))
+        if amend or not all_original:
+            if not amend:
+                await connect()
+                if owner != account_scope():
+                    raise ValueError('studio_video_account_changed')
+                await prepare(name, body)
+                prior = await video_schedule(name, body, client, stage='preview')
+                if prior.get('rejected'):
+                    return prior
+                prior.update(reviewedModel=(body.get('models') or {}).get('video'), reviewedResolution=body.get('_video_resolution'))
+            prior['reviewedAccount'] = account_scope()
+            prior['quota_per_usd'] = quota_per_usd()
+        if previewing:
+            return prior
+
+        needs_confirmation = amend or any(t.get('status') in ('ready', 'waiting_dependency') for t in prior.get('targets', []))
+        if needs_confirmation:
+            if not account_scope() or data.get('reviewedAccount') != account_scope():
+                raise ValueError('studio_video_account_changed')
+            if data.get('reviewedQuotaPerUsd') != quota_per_usd():
+                raise ValueError('studio_video_budget_units_changed')
+        saved = {k: data[k] for k in ('request_id', 'ids', 'force', 'plan_revision', 'review_token', 'supersedes_request_id',
+                     'reviewedModel', 'reviewedAccount', 'reviewedResolution', 'reviewedQuotaPerUsd',
+                     'expected_revision', 'confirmed_request_durations', 'max_total_units', 'actual_cost_shots') if k in data}
+        saved['needs_confirmation'] = needs_confirmation
+        commits[owner] = saved
+        write_binding(key, binding)
+
+    if saved.get('needs_confirmation') and not saved.get('confirmation_id'):
+        # The approval endpoint is idempotent even if the previous response was lost
+        # after a budget increase. Retrying a preview first could discard that receipt.
+        authorization = await video_schedule(name, body, client, stage='confirm', confirmation_proof=confirmation_proof)
+        if authorization.get('rejected'):
+            commits.pop(owner, None)
+            write_binding(key, binding)
+            return authorization
+        if not authorization.get('confirmation_id'):
+            raise ValueError('studio_submission_uncertain')
+        saved['confirmation_id'] = authorization['confirmation_id']
+        write_binding(key, binding)
+
+    body['data'] = saved
+    if saved.get('expected_revision'):
+        result = {'budget_amended': True}
+    else:
+        result = await video_schedule(name, body, client, stage='submit')
+    commits.pop(owner, None)
+    drafts = binding.get('videoDrafts') or {}
+    old_request = (drafts.get(owner) or {}).get('request_id')
+    if not result.get('rejected') and old_request and old_request in (data['request_id'], data.get('supersedes_request_id')):
+        drafts.pop(owner, None)
+    write_binding(key, binding)
+    return result
+
+
+async def validate_desktop_shot(project_name, script_file, unit_id, inputs):
+    """Shared scheduler hook: retain required user-selected references for both desktop entry points."""
+    from lib.project.project_manager import get_project_manager
+    from lib.script.script_editor import resolve_items
+    from lib.infra.path_safety import safe_join
+    from media_staging import SHOT_REFS_FIELD, UNIT_REFS_FIELD, _resolve_extra_refs, augment_unit_precheck, build_shot_precheck
+    from shot_media import shot_ratio
+    from video_specs import catalog
+    manager = get_project_manager()
+
+    def read_inputs():
+        project = manager.load_project(project_name)
+        script_name = script_file.removeprefix('scripts/')
+        target = next((e for e in project['episodes'] if (e.get('script_file') or '').removeprefix('scripts/') == script_name), None)
+        if not target:
+            raise ValueError('studio_edit_conflict')
+        script = manager.load_script_readonly(project_name, script_name)
+        items, id_field, kind = resolve_items(script)
+        item = next((i for i in items if isinstance(i, dict) and str(i.get(id_field)) == unit_id), None)
+        if not item:
+            raise ValueError('studio_edit_conflict')
+        ref_settings = project.get('desktop_episode_video', {}).get(str(target['episode']), {})
+        provider = project.get('video_provider_r2v' if kind == 'video_units' else 'video_provider_i2v')
+        model_ref = ref_settings.get('ref') or provider or project.get('video_backend') or ''
+        project_path = manager.get_project_path(project_name).resolve()
+        selected_field = UNIT_REFS_FIELD if kind == 'video_units' else SHOT_REFS_FIELD
+        selected = (project.get(selected_field) or {}).get(unit_id) or {}
+        imgs, videos = _resolve_extra_refs(project, selected_field, unit_id, project_path)
+        missing = len(imgs) < len(selected.get('images') or []) or len(videos) < len(selected.get('videos') or [])
+        if kind != 'video_units':
+            assets = item.get('generated_assets') or {}
+            frames = [item.get('end_frame_image') or assets.get('end_frame_image')]
+            if not any(i.get('as') == 'start_image' for i in inputs):
+                frames.append(assets.get('storyboard_image'))
+            for frame in filter(None, frames):
+                path = safe_join(project_path, frame)
+                missing |= not path.is_file() or path.is_symlink()
+        return project, project_path, kind, item, model_ref.partition('/')[2], ref_settings.get('resolution'), missing
+
+    project, path, kind, item, model, size, missing = await asyncio.to_thread(read_inputs)
+    if missing:
+        return {'blockers': ['已绑定的画面或参考素材缺失，请恢复文件或重新选择。']}
+    if kind == 'video_units':
+        result = await augment_unit_precheck(Path.cwd(), path, project, unit_id, model, {})
+        staging = result['stagingSpec']
+    else:
+        if any(i.get('as') == 'start_image' for i in inputs):
+            item = {**item, 'generated_assets': {**(item.get('generated_assets') or {}), 'storyboard_image': None}}
+        staging = await build_shot_precheck(root=Path.cwd(), project_path=path, project=project, item=item, shot_id=unit_id,
+            kind='video', target_ratio=shot_ratio(project, unit_id, 'video'), selected_model=model)
+    spec = catalog.get(model, {})
+    allowed = spec.get('seconds_by_resolution', {}).get(size) if spec.get('spec_status') == 'available' else None
+    # Reference-video admission quotes the projected request tier (for example a
+    # three-second timeline can require a confirmed four-second provider order).
+    if kind != 'video_units' and allowed is not None and item.get('duration_seconds') not in allowed:
+        staging['blockers'].append('镜头时长与所选分辨率不兼容，请调整后再次检查。')
+    if size:
+        staging['targetResolution'] = size
+    return {'blockers': staging['blockers'], 'stagingSpec': staging}
+
+
 async def workspace(name, body, client, checked, service, read_binding, write_binding):
     action = body.get('action')
     episode = body.get('_episode')
@@ -794,9 +970,9 @@ async def workspace(name, body, client, checked, service, read_binding, write_bi
     raise ValueError('studio_operation_denied')
 
 
-async def diagnostic_request(client, method, path, payload):
+async def diagnostic_request(client, method, path, payload, *, headers=None):
     """Keep admission/overwrite feedback, without turning a rejected request into success."""
-    response = await client.request(method, path, json=payload)
+    response = await client.request(method, path, json=payload, **({'headers': headers} if headers else {}))
     if response.is_success:
         return response.json() if response.content else {}
     if response.status_code in {400, 404, 409, 422}:

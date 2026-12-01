@@ -1,4 +1,4 @@
-import type { StudioEntry, StudioExecution } from '../../types/studio';
+import type { StudioEntry, StudioExecution, StudioProductionTask } from '../../types/studio';
 
 export interface StudioToolClassification {
   kind: 'hidden' | 'plumbing' | 'action';
@@ -67,6 +67,7 @@ const PLUMBING_TOOL_LABELS: Record<string, string> = {
   LS: '浏览项目结构',
   NotebookRead: '读取文档',
   get_project: '读取项目概况',
+  get_workflow_plan: '读取分镜计划',
   get_workflow_status: '检查制作阶段',
   get_generation_batch: '同步生成进度',
   list_tasks: '查询后台任务',
@@ -94,6 +95,7 @@ const SUBAGENT_LABELS: Record<string, string> = {
 };
 
 const ACTION_TOOL_LABELS: Record<string, string> = {
+  save_video_dependency_plan: '保存分镜接拍计划',
   edit_source_text: '保存本集故事正文',
   save_source_text: '保存本集故事正文',
   generate_script_plan: '拆解分镜与剧情规划',
@@ -426,4 +428,32 @@ export function groupStudioChatTurns(
   }
 
   return turns;
+}
+
+
+const productionStatusLabels: Record<string, string> = {
+  queued: '排队中', running: '执行中', succeeded: '已完成', failed: '失败', cancelled: '已取消',
+  waiting_dependency: '等待前镜尾帧', media_capacity_busy: '平台繁忙，排队中', waiting_price: '等待报价',
+  confirmation_required: '待确认费用', check_original_order: '正在核对原单',
+  accepted: '平台已接单', awaiting_artifact: '已生成待取回', artifact_download_pending: '已生成待取回',
+  confirmation_renewed: '已确认，等待重新核价', refreshing_references: '正在重新暂存素材',
+};
+
+export function productionStatusLabel(task: StudioProductionTask): string {
+  if (task.status === 'cancelled' || task.status === 'succeeded') return productionStatusLabels[task.status];
+  if (task.wait_reason === 'check_original_order' && task.status === 'failed') return '需核对原单';
+  if (task.wait_reason === 'confirmation_required' && task.video_budget?.code === 'media_budget_exceeded') return '需提高本批上限';
+  if (task.wait_reason === 'confirmation_required' && task.video_budget?.code === 'media_bounded_quote_required') return '需授权此镜按实结算';
+  return (task.wait_reason && productionStatusLabels[task.wait_reason]) || productionStatusLabels[task.status] || task.status;
+}
+
+export function studioTaskCounts(tasks: StudioProductionTask[]) {
+  const shots = tasks.filter(task => task.task_type === 'video' || task.task_type === 'reference_video');
+  const counted = shots.length ? shots : tasks;
+  return {
+    active: tasks.filter(task => ['queued', 'running'].includes(task.status)),
+    completed: counted.filter(task => task.status === 'succeeded').length,
+    total: counted.length,
+    showVideoLabel: shots.length > 0 && shots.length < tasks.length,
+  };
 }

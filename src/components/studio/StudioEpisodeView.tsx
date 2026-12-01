@@ -13,6 +13,8 @@ import StudioReferenceVideo from './StudioReferenceVideo';
 import { studioWorkspace, workspaceError } from '../../services/studioWorkspaceService';
 import { pollStudioExecutions } from '../../services/studioExecutionService';
 import { StudioArtifactGrid } from './StudioResults';
+import { formatStudioTaskType, productionStatusLabel, studioTaskCounts } from './studioChatFormatter';
+import StudioVideoSchedule from './StudioVideoSchedule';
 import StudioShotGenerate from './StudioShotGenerate';
 import StudioUpload from './StudioUpload';
 import StudioVersions from './StudioVersions';
@@ -36,8 +38,7 @@ export default function StudioEpisodeView({ project, episode, onAsk }: { project
   const index = shot ? shots.indexOf(shot) : -1;
   const view = stage === 'shots' || stage === 'video' ? 'board' : stage === 'delivery' ? 'edit' : 'plan';
   const tasks = execution?.tasks ?? [];
-  const active = tasks.filter(task => ['queued', 'running'].includes(task.status));
-  const completed = tasks.filter(task => task.status === 'succeeded').length;
+  const { active, completed, total, showVideoLabel } = studioTaskCounts(tasks);
   const root = useRef<HTMLDivElement>(null);
   const scope = { projectId: project.id, episodeId: episode.id };
   useEffect(() => {
@@ -88,9 +89,9 @@ export default function StudioEpisodeView({ project, episode, onAsk }: { project
       <div className="flex h-11 items-center gap-3 px-4">
         <span className="text-xs text-canvas-text-muted">{String(project.episodes.indexOf(episode) + 1).padStart(2, '0')}</span>
         <input className="ui-input min-w-0 flex-1 font-medium" aria-label={t('分集名称')} maxLength={100} value={episode.name} onChange={e => edit(episode.id, { name: e.target.value })} />
-        <details className="relative shrink-0 text-xs"><summary className="ui-btn ui-btn--ghost ui-btn--sm cursor-pointer">{t('制作进度')} · {active.length ? `${active.length} ${t('执行中')}` : `${completed}/${tasks.length}`}</summary>
+        <details className="relative shrink-0 text-xs"><summary className="ui-btn ui-btn--ghost ui-btn--sm cursor-pointer">{t('制作进度')} · {showVideoLabel && t('镜头视频') + ' '}{completed}/{total}{active.length > 0 && ` · ${active.length} ${t('执行中')}`}</summary>
           <div className="absolute right-0 top-full z-20 mt-2 w-64 space-y-2 rounded-lg border border-canvas-border bg-canvas-surface p-3 shadow-lg">
-            {!tasks.length && <p>{t('暂无制作任务')}</p>}{tasks.map(task => <p key={task.task_id} className="flex justify-between gap-3"><span className="truncate">{task.resource_id} · {task.task_type}</span><span>{t(task.status === 'succeeded' ? '已完成' : task.status === 'running' ? '执行中' : task.status === 'queued' ? '排队中' : task.status)}</span></p>)}
+            {!tasks.length && <p>{t('暂无制作任务')}</p>}{tasks.map(task => <p key={task.task_id} className="flex justify-between gap-3"><span className="truncate">{task.resource_id} · {formatStudioTaskType(task.task_type)}</span><span>{t(productionStatusLabel(task))}</span></p>)}
           </div>
         </details>
       </div>
@@ -108,7 +109,11 @@ export default function StudioEpisodeView({ project, episode, onAsk }: { project
         {project.contentMode !== 'ad' && (!formal.formal || sourceOpen) && <>{registeredSource.length > 0 && <section className="space-y-2"><h3 className="text-sm">已登记的本集故事</h3><StudioArtifactGrid artifacts={registeredSource} /></section>}<label className="block text-xs text-canvas-text-secondary">本地原文草稿<textarea id="studio-script" maxLength={200000} className="studio-script ui-scroll mt-2 rounded-lg border border-canvas-border bg-canvas-surface" value={episode.script} onChange={e => edit(episode.id, { script: e.target.value })} placeholder="可以粘贴已有剧本，也可以直接让 Agent 创作故事并拆分镜。" /><span className="mt-2 block text-[11px] text-canvas-text-muted">本地草稿自动保存；点击“同步本集原文”后才更新制作项目。Agent 已登记的故事显示在上方。</span></label></>}
       </div>
     </div>}
-    {view === 'board' && project.generationMode === 'reference_video' && <StudioReferenceVideo project={project} episode={episode} />}
+    {view === 'board' && formal.formal && execution?.videoScheduling && project.generationMode !== 'reference_video' &&
+      <div className="flex flex-wrap items-center justify-end gap-2 border-b border-canvas-border px-3 py-2">
+        <StudioVideoSchedule scope={scope} label="补齐本集视频" disabled={!shots.length} onPlan={onAsk} />
+      </div>}
+    {view === 'board' && project.generationMode === 'reference_video' && <StudioReferenceVideo project={project} episode={episode} onPlan={onAsk} />}
     {view === 'board' && project.generationMode !== 'reference_video' && <div className={`studio-shot-split min-h-0 flex-1 ${listCollapsed ? 'is-list-collapsed' : ''}`}>
       <aside className="ui-scroll flex min-h-0 flex-col overflow-y-auto border-r border-canvas-border" aria-label={t('镜头列表')}>
         <div className="flex h-11 shrink-0 items-center justify-between border-b border-canvas-border px-2 text-xs">{!listCollapsed && <span>{t('分镜')} · {shots.length}</span>}{!listCollapsed && <button className="ui-btn ui-btn--ghost ui-btn--sm" disabled={adding} onClick={addShot} aria-label={t('添加镜头')}><Plus size={14} /></button>}<button className="ui-btn ui-btn--ghost ui-btn--sm" aria-label={t(listCollapsed ? '展开镜头列表' : '收起镜头列表')} aria-expanded={!listCollapsed} onClick={() => setListCollapsed(!listCollapsed)}>{listCollapsed ? <PanelLeftOpen size={13} /> : <PanelLeftClose size={13} />}</button></div>
@@ -151,9 +156,9 @@ export default function StudioEpisodeView({ project, episode, onAsk }: { project
                   <StudioUpload scope={scope} kind="video" name={shot.id} label="上传本地视频" accept=".mp4,.mov,.m4v,.webm" resolveTarget={ensureFormalShot} />
                   {formal.formal && <StudioVersions scope={scope} category="videos" name={shot.id} artifacts={execution?.artifacts ?? noArtifacts} />}
                 </div>
-                <StudioShotGenerate key={`${episode.id}/${shot.id}/video`} scope={scope} shotId={shot.id} kind="video" formal={formal.formal} promptReady={!!shot.videoPrompt} imageReady={!!shot.image} ensureFormalShot={ensureFormalShot} />
+                <StudioShotGenerate key={`${episode.id}/${shot.id}/video`} scope={scope} shotId={shot.id} kind="video" hasVideo={!!shot.video} onPlan={onAsk} formal={formal.formal} promptReady={!!shot.videoPrompt} imageReady={!!shot.image} ensureFormalShot={ensureFormalShot} />
               </div>
-              {active.filter(task => task.resource_id === shot.id).map(task => <p key={task.task_id} className="text-xs text-canvas-text-secondary">{task.task_type} · {t('执行中')}</p>)}
+              {active.filter(task => task.resource_id === shot.id).map(task => <p key={task.task_id} className="text-xs text-canvas-text-secondary">{formatStudioTaskType(task.task_type)} · {t(productionStatusLabel(task))}</p>)}
             </div>
           </div>
         </> : !formal.loading && !formal.error && <Empty title={t('暂无分镜')} detail={t('在脚本规划中准备本集内容，或点击左侧“+”添加手工镜头后直接上传本地图片与视频。')} />}

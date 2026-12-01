@@ -10,6 +10,8 @@ import tempfile
 import urllib.request
 import zipfile
 
+from studio_engine_update import apply_engine_update
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -49,6 +51,8 @@ def restore():
                     raise ValueError('Unsafe dependency archive entry')
                 names.add(name.casefold())
             archive.extractall(staging)
+        runtime = staging / 'huanggua-studio'
+        apply_engine_update(runtime / 'engine', lock, packaged_manifest=runtime / 'manifest.json')
         resources.mkdir(parents=True, exist_ok=True)
         for name in ('huanggua-studio', 'director-desk.tar.gz'):
             shutil.move(str(staging / name), str(resources / name))

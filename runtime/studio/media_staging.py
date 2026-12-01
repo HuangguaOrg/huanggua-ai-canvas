@@ -360,7 +360,16 @@ async def stage_media_to_huanggua(backend, client: httpx.AsyncClient, path: Path
     from lib.backends.huanggua import cache_uploaded_reference
     from lib.infra.async_thread import run_sync_transaction
 
-    cached = await asyncio.to_thread(_cached_staged_media, path, backend._base)
+    # The previous portable engine predates durable upload capture.
+    try:
+        from lib.generation.video_admission import capture_video_uploads, freeze_staged_upload
+    except ModuleNotFoundError as exc:
+        if exc.name != 'lib.generation.video_admission':
+            raise
+        capture = False
+    else:
+        capture = capture_video_uploads()
+    cached = None if capture else await asyncio.to_thread(_cached_staged_media, path, backend._base)
     if cached and await _staged_media_readable(client, cached, kind):
         return cached
 
@@ -401,6 +410,8 @@ async def stage_media_to_huanggua(backend, client: httpx.AsyncClient, path: Path
         raise ValueError("黄瓜 AI 临时素材服务返回了无效地址或过期时间，本次未提交生成。")
     if not await _staged_media_readable(client, url, kind):
         raise ValueError("黄瓜 AI 暂存素材暂时无法读取，请稍后重试。本次未提交生成。")
+    if capture:
+        await freeze_staged_upload(url, float(expires_at), data, mime, "reference" + suffix)
     await run_sync_transaction(cache_uploaded_reference, path, url, float(expires_at))
     return url
 
@@ -583,7 +594,7 @@ async def build_shot_precheck(
             warnings.append(f"镜头计划时长 {planned_duration}s 不在模型档位内，实际将按 {request_duration}s 档位请求。")
 
     if inspected:
-        warnings.append("确认后将把上述本地参考素材加密暂存至黄瓜 AI 服务器（有效期 48 小时），转为 HTTPS URL 交由上游模型处理；本地记录保持不变。")
+        warnings.append("确认后将参考素材暂存到黄瓜平台，生成供本次请求使用的临时链接。有效期由平台在上传时返回。")
 
     return {
         "allowed": len(blockers) == 0,
@@ -596,7 +607,6 @@ async def build_shot_precheck(
         "plannedDuration": planned_duration,
         "requestDuration": request_duration,
         "stagingHost": "https://huanggua.my",
-        "ttlHours": 48,
         "references": inspected,
         "blockers": blockers,
         "warnings": warnings,
@@ -640,14 +650,13 @@ async def augment_unit_precheck(root: Path, project_path: Path, project: dict, u
             inspected.append(info)
             for adj in info.get("adjustments", ()):
                 warnings.append(f"{info['role']}：{adj}")
-    warnings.append("确认后将把单元引用的本地资产图与参考视频暂存至黄瓜 AI 服务器（有效期 48 小时），转为 HTTPS URL 发送给上游模型；本地原文件不变。")
+    warnings.append("确认后将本单元引用的图片和视频暂存到黄瓜平台，生成供本次请求使用的临时链接。有效期由平台在上传时返回。")
     merged = dict(base_result)
     merged["stagingSpec"] = {
         "model": selected_model,
         "targetResolution": spec["resolution"],
         "targetRatio": resolve_video_aspect_ratio(project, "reference_videos"),
         "stagingHost": "https://huanggua.my",
-        "ttlHours": 48,
         "references": inspected,
         "blockers": blockers,
         "warnings": warnings,
@@ -657,6 +666,69 @@ async def augment_unit_precheck(root: Path, project_path: Path, project: dict, u
         merged["decision"] = "blocked"
         merged["diagnostic"] = blockers
     return merged
+
+
+async def scheduled_video_payload(backend, request, task, live):
+    """Send the frozen input roles, including a strict first frame on the physical frames route."""
+    from lib.generation.generation_queue import get_generation_queue
+    from lib.generation.video_input_modes import candidate_accepts_inputs
+    from lib.infra.content_digest import sha256_file
+    from lib.infra.path_safety import safe_join
+    from lib.project.project_manager import get_project_manager
+    from lib.script.reference_video.execution_checkpoint import load_task_video_checkpoint
+
+    stored = await get_generation_queue().get_task(request.task_id)
+    if not stored or stored["task_id"] != task["task_id"] or stored["project_name"] != task["project_name"]:
+        raise ValueError("studio_video_checkpoint_mismatch")
+    checkpoint = load_task_video_checkpoint(stored)
+    root = await asyncio.to_thread(get_project_manager().get_project_path, task["project_name"])
+    strict = any(m.role == "start_image" and m.logical_type == "shot_tail" for m in checkpoint.media)
+    cross = any(m.logical_type == "shot_tail" for m in checkpoint.media)
+    first = request.start_image if strict or request.end_image else None
+    images = list(request.reference_images or [])
+    if request.start_image and not first:
+        images.insert(0, request.start_image)
+    videos = []
+    for media in checkpoint.media:
+        if media.role == "reference_video":
+            path = await asyncio.to_thread(safe_join, root, media.staged_locator, require_file=True)
+            if await asyncio.to_thread(sha256_file, path) != media.sha256:
+                raise ValueError("studio_video_checkpoint_mismatch")
+            videos.append(path)
+    if cross and not candidate_accepts_inputs(
+        (live or {}).get("input_variants"), resolution=request.resolution, seconds=request.duration_seconds,
+        first=bool(first), last=bool(request.end_image), images=len(images), videos=len(videos),
+        audio=len(request.reference_audio_files or []), aspect_ratio=request.aspect_ratio,
+    ):
+        raise ValueError("当前模型没有可承接这组首帧和参考素材的已验证线路")
+    if strict and not first:
+        raise ValueError("严格接拍缺少可用首帧")
+    body = {"model": backend.model, "prompt": request.prompt, "seconds": request.duration_seconds,
+            "aspect_ratio": request.aspect_ratio}
+    if request.resolution:
+        body["resolution"] = request.resolution
+    files = ([("first_frame", first)] if first else []) + ([("end_frame", request.end_image)] if request.end_image else [])
+    files.extend(("images", p) for p in images)
+    files.extend(("videos", p) for p in videos)
+    async with backend.client() as client:
+        with tempfile.TemporaryDirectory(prefix="hg-shot-stage-") as directory:
+            semaphore = asyncio.Semaphore(3)
+
+            async def stage(key, path):
+                async with semaphore:
+                    return await stage_media_to_huanggua(
+                        backend, client, Path(path), kind="video" if key == "videos" else "image", temp_dir=Path(directory),
+                    )
+
+            urls = await asyncio.gather(*(stage(k, path) for k, path in files))
+    for (key, _path), url in zip(files, urls, strict=True):
+        if key in ("images", "videos"):
+            body.setdefault(key, []).append(url)
+        else:
+            body[key] = url
+    if first:
+        body["video_mode"] = "frames"
+    return body
 
 
 def install_huanggua_staging(root: Path, allowed_models) -> None:
@@ -839,10 +911,15 @@ def install_huanggua_staging(root: Path, allowed_models) -> None:
         extra_images: list[Path] = []
         extra_videos: list[Path] = []
         task_ctx = CURRENT_TASK.get()
+        if task_ctx and (task_ctx.get("payload") or {}).get("video_authorization") is not None:
+            import video_admission
+            video_admission.check_task_account(task_ctx, video_admission.account_scope(self._key))
         project_name = request.project_name or (task_ctx.get("project_name") if task_ctx else None)
         resource_id = str(task_ctx["resource_id"]) if task_ctx and task_ctx.get("resource_id") else None
         import video_specs
-        await video_specs.validate_wire(self, request, ((task_ctx or {}).get("payload") or {}).get("desktop_video"))
+        live = await video_specs.validate_wire(self, request, ((task_ctx or {}).get("payload") or {}).get("desktop_video"))
+        if task_ctx and (task_ctx.get("payload") or {}).get("video_authorization"):
+            return await scheduled_video_payload(self, request, task_ctx, live)
         original_paths = [Path(p) for p in (request.reference_images or [])]
         original_paths.extend(Path(p) for p in (request.start_image, request.end_image) if p)
         _request_reference_warnings(project_name, resource_id or '视频', original_paths)
@@ -951,9 +1028,12 @@ def install_huanggua_staging(root: Path, allowed_models) -> None:
     HuangguaVideoBackend._huanggua_url_staging = True
 
 
-def wrap_task_executor(executor):
+def wrap_task_executor(executor, account_scope=None):
     """Bind task metadata to CURRENT_TASK so backend hooks resolve local shot/unit references."""
     async def wrapped(task: dict, **kwargs):
+        if account_scope is not None:
+            import video_admission
+            video_admission.check_task_account(task, account_scope())
         token = CURRENT_TASK.set(task)
         try:
             return await executor(task, **kwargs)

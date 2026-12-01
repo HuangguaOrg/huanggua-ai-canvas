@@ -16,7 +16,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 SUPPORTED_PLATFORMS = {'windows-x86_64', 'darwin-aarch64', 'darwin-x86_64'}
 ENGINE_DIRS = ('lib', 'server', 'alembic', 'packages', 'agent_runtime_profile', 'skills', 'scripts', 'public', 'LICENSES')
-ENGINE_FILES = ('alembic.ini', 'pyproject.toml', 'skills-lock.json', 'LICENSE', 'NOTICE', 'huanggua-models.json')
+ENGINE_FILES = ('alembic.ini', 'pyproject.toml', 'skills-lock.json', 'LICENSE', 'NOTICE', 'huanggua-models.json', 'huanggua-engine-revision.txt')
 SKIP = {'.git', '__pycache__', '.venv', 'node_modules', 'tests', '.pytest_cache', '.ruff_cache', 'terminfo', 'man'}
 # volcengine-python-sdk installs ~137 service packages (~25k files). The engine
 # only imports the Ark runtime; these are its complete import closure.

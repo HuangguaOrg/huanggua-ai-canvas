@@ -43,6 +43,12 @@ const directorArchive = await readFile(path.join(root, 'src-tauri/resources/dire
 if (createHash('sha256').update(directorArchive).digest('hex') !== director.sha256) fail('离线导演台组件校验失败');
 const manifest = JSON.parse(await readFile(path.join(bundle, 'manifest.json'), 'utf8').catch(() => fail('请先准备短剧运行时，不能发布仅开发机可用的安装包')));
 if (manifest.schemaVersion !== 1 || manifest.platform !== expectedPlatform || !manifest.files) fail(`运行时清单平台无效（期望 ${expectedPlatform}，实际 ${manifest.platform}）`);
+const engineLockFile = expectedPlatform.startsWith('windows-') ? 'distribution.json' : 'engine-distribution.json';
+const engineLock = JSON.parse(await readFile(path.join(root, 'runtime/studio', engineLockFile), 'utf8'));
+const engineRevision = await readFile(path.join(bundle, 'engine/huanggua-engine-revision.txt'), 'utf8').catch(() => '');
+if (!/^[a-f0-9]{40}$/.test(engineLock.engineUpdate?.commit ?? '') || engineRevision.trim() !== engineLock.engineUpdate.commit) {
+  fail('短剧引擎版本与分发锁不一致，请重新准备本平台运行时');
+}
 
 async function verifyInventory(directory, prefix = '') {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
