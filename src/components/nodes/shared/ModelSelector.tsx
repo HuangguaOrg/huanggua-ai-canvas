@@ -1,4 +1,4 @@
-﻿/**
+/**
  * ModelSelector 模型选择器 — 下拉面板选择 AI 模型或工作流，支持按供应商分组折叠、搜索过滤、当前选中高亮
  * 未配置 API Key 的供应商分组自动禁用（锁图标 + tooltip + 不可展开）
  * 自动检测上下空间，向上或向下弹出
@@ -29,7 +29,7 @@ import { comfyBaseUrlFor, DEFAULT_COMFY_URL, probeComfyServer } from '../../../s
 import { getGenerationNodeType } from '../../../utils/nodeGeneration';
 import { getModelPreferenceType, saveModelPreference, saveWorkflowModelPreference } from '../../../services/modelPreferenceService';
 import { isTauriEnv } from '../../../services/fs/core';
-import { useHuangguaLivePricing } from '../../../services/billing/huangguaPricing';
+import { isHuangguaProviderConnection, useHuangguaLivePricing } from '../../../services/billing/huangguaPricing';
 
 interface ModelSelectorProps {
   nodeType: NodeType;
@@ -89,9 +89,6 @@ export default function ModelSelector({
   const [availableComfyUrls, setAvailableComfyUrls] = useState<Record<string, boolean>>({});
   const generationNodeType = getGenerationNodeType(nodeType);
   const modelNodeType = getModelPreferenceType(nodeType);
-  const livePricingVersion = useHuangguaLivePricing(
-    open && (modelNodeType === 'ai-image' || modelNodeType === 'ai-video'),
-  );
 
   // 读取配置 — 判断哪些 provider 有 API Key
   const config = useAppStore((s) => s.config);
@@ -99,6 +96,11 @@ export default function ModelSelector({
   const configuredGeneralModels = config.generalModels || [];
   const dreaminaLoggedIn = !!config.dreaminaAuth?.loggedIn;
   const generalModels = generalModelsOverride ?? configuredGeneralModels;
+  const livePricingVersion = useHuangguaLivePricing(open && generalModels.some(model => {
+    const provider = configProviders[model.providerConfigId];
+    return 'ai-' + model.category === modelNodeType && ['image', 'video'].includes(model.category)
+      && !model.canvasRoute && !provider?.canvasAccountCatalog && isHuangguaProviderConnection(model.providerConfigId, provider);
+  }));
 
   const configuredGroups = useMemo(
     () => configuredGroupsOverride ?? getConfiguredModelGroups(config, modelNodeType, groups, {
@@ -259,7 +261,7 @@ export default function ModelSelector({
       : undefined;
     const providerId = generalModel?.providerConfigId
       || (group.id.startsWith('general-provider-')
-        ? group.id.slice('general-provider-'.length)
+        ? group.id.slice('general-provider-'.length).split('/')[0]
         : group.id === 'runninghub' ? 'runninghub-model'
           : group.id === 'runninghubwf' ? 'runninghub' : group.id);
     return (
@@ -349,9 +351,12 @@ export default function ModelSelector({
     }
   };
 
+  const boundId = effectiveModel?.replace(/^general\//, '');
+  const accountMedia = /^huanggua-account-(?:image|video)\//.test(boundId ?? '');
+  const compatibilityModel = accountMedia ? generalModels.find(m => m.id === boundId && m.canvasRoute?.aliasOf) : undefined;
   const displayLabel = currentWorkflow
     ? currentWorkflow.name
-    : currentModel?.label ?? t('选择模型');
+    : currentModel?.label ?? compatibilityModel?.name ?? (accountMedia ? t('原模型暂不可用，请刷新或重新选择') : t('选择模型'));
   const canClearSelection = appearance === 'pill' && !!onClear && !!(effectiveModel || selectedWorkflowId);
 
   // 切换分组折叠（不可用分组拒绝展开）
@@ -367,6 +372,11 @@ export default function ModelSelector({
 
   // 业务目录、凭据可用性与模型偏好留在宿主，公用菜单只接收展示条目。
   const workflowGroupId = '__workflows';
+  const isCachedGroup = (groupId: string) => {
+    if (configuredGroupsOverride) return false;
+    const match = /^general-provider-(huanggua-account-(?:image|video))(?:\/|$)/.exec(groupId);
+    return Boolean(match && !configProviders[match[1]]?.apiKey);
+  };
   const menuGroups: ModelPickerGroup[] = filteredGroups.map((group) => ({
     id: group.id,
     label: group.name,
@@ -376,7 +386,7 @@ export default function ModelSelector({
     disabledReason: isGroupAvailable(group.id) ? undefined : group.id === 'muse'
       ? t('请在桌面应用的设置中连接 Muse 并完成网页登录')
       : t('请先在设置中配置 {name} API Key', { name: group.name }),
-    items: group.models.map((model) => ({ value: model.value, label: model.label, description: model.description })),
+    items: group.models.map((model) => ({ value: model.value, label: model.label, description: model.description, disabled: isCachedGroup(group.id) })),
   }));
   if (onWorkflowSelect && visibleWorkflows.length > 0) {
     menuGroups.push({
@@ -399,7 +409,7 @@ export default function ModelSelector({
     if (disabled) return;
     const group = filteredGroups.find((candidate) => candidate.models.some((model) => model.value === value));
     const model = group?.models.find((candidate) => candidate.value === value);
-    if (group && model && isGroupAvailable(group.id)) {
+    if (group && model && isGroupAvailable(group.id) && !isCachedGroup(group.id)) {
       if (persistPreference) saveModelPreference(generationNodeType, model.value);
       onSelect(model);
       onWorkflowSelect?.(undefined);

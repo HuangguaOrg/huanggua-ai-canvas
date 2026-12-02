@@ -6,6 +6,8 @@ import { resolveComfyRefmodMentionInputs } from '../../utils/comfyRefmodMention'
 import { videoInputData, videoInputFingerprint } from '../videoBatchPlanning';
 import { assertNativeVideoSubmissionInput, captureNativeVideoSubmissionBaseline, isNativeVideoSubmissionGuard, registerNativeVideoSubmissionGuard, type NativeMediaSubmissionPreparation } from '../nativeVideoSubmission';
 import { verifyNativeVideoImageReference, type NativeVideoImageReference } from '../nativeVideoImageReference';
+import { assertCanvasModelAccess, isHuangguaManagedProvider } from '../huangguaManagedCredentials';
+import { assertCanvasVideoInputs, routedVideoCapability } from '../huangguaCanvasCapabilities';
 import { nativeBuiltinVideoProtocolDigest } from '../nativeBuiltinVideoProtocol';
 import { continueNativeMediaTask, createNativeMediaPendingError } from '../nativeMediaTaskContinuation';
 import { sha256BytesHex } from '../mediaDataUrl';
@@ -833,6 +835,7 @@ export async function generateVideo(
   // ── 通用模型视频生成 ──
   if (provider === 'general') {
     let gm = resolveGeneralModel(model);
+    if (!gm && model.replace(/^general\//, '').startsWith('huanggua-account-video/')) throw new Error('原视频型号已下架或当前账号未获授权，请重新选择模型。');
     if (!gm) throw new Error('未找到该通用模型配置\n请在「设置 → API Key」中检查');
     const connection = resolveGeneralModelConnection(model);
     if (!connection) throw new Error(`通用模型 "${gm.name}" 的连接配置不存在`);
@@ -846,10 +849,15 @@ export async function generateVideo(
     const usesRelayonProtocol = catalogId === 'relayonapi' && usesRelayonModelProtocol(gm.modelId, gm.executionProfile);
     const usesAigcsiProtocol = catalogId === 'aigc-si' && usesAigcsiModelProtocol(gm.modelId, gm.executionProfile);
     const policy = getProviderPolicy(catalogId);
-    const publicUrlProvider = policy.upload || (usesRelayonProtocol && policy.referenceTransport === 'public-url')
+    const canvasManaged = isHuangguaManagedProvider(connection.providerConfigId, connection.provider);
+    if (canvasManaged && !connection.apiKey) throw new Error('视频分组暂不可用，请刷新模型列表。');
+    const canvasRoute = canvasManaged ? gm.canvasRoute : undefined;
+    if (canvasRoute && !canvasRoute.secondsByResolution) throw new Error('平台尚未提供该视频档位的规格，请刷新模型或选择其他档位。');
+    const publicUrlProvider = canvasRoute || policy.upload || (usesRelayonProtocol && policy.referenceTransport === 'public-url')
       ? connection.providerConfigId : undefined;
     const usesLibapiProtocol = isLibapi && usesLibapiModelProtocol(gm.modelId, gm.executionProfile);
-    const videoCapability = resolveConfiguredVideoCapability(catalogId, gm.modelId, gm.executionProfile, gm.videoCapability);
+    const videoCapability = canvasRoute ? routedVideoCapability(canvasRoute, params.seedanceResolution)
+      : resolveConfiguredVideoCapability(catalogId, gm.modelId, gm.executionProfile, gm.videoCapability);
     const referenceInput = await resolveVideoReferenceInput(
       rawPrompt,
       params.nodeId,
@@ -867,6 +875,7 @@ export async function generateVideo(
       references: originalReferences,
       capability: videoCapability,
     });
+    if (canvasRoute) assertCanvasVideoInputs(canvasRoute, preflight);
     if (isToapis) assertToapisVideoInput(preflight);
     if (usesLibapiProtocol) assertLibapiVideoInput(preflight);
     if (usesAigcsiProtocol) aigcsiVideoVariables(buildCanonicalVideoProtocolVariables(preflight));
@@ -930,6 +939,7 @@ export async function generateVideo(
       if (signal?.aborted) throw signal.reason ?? new DOMException('请求已取消', 'AbortError');
       const urls = await runConfiguredModelProtocol({
         model: gm,
+        ...(canvasManaged ? { checkAccount: () => assertCanvasModelAccess(useAppStore.getState().config, connection.model, connection.apiKey) } : {}),
         category: 'video',
         nodeId: params.nodeId,
         signal,

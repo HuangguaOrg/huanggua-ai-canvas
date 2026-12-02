@@ -21,14 +21,17 @@ export default function HuangguaCostEstimate({ data }: { data: BaseNodeData }) {
   const resolved = !data.workflowId && (data.type === 'ai-image' || data.type === 'ai-video')
     ? resolveHuangguaNodeModel(data.model, data.provider, config)
     : null;
-  useHuangguaLivePricing(Boolean(resolved));
+  const accountCatalog = Boolean(resolved && (resolved.route || config.providers[resolved.providerConfigId]?.canvasAccountCatalog));
+  useHuangguaLivePricing(Boolean(resolved && !accountCatalog));
 
   if (!resolved) return null;
+  if (accountCatalog && !config.providers[resolved.providerConfigId]?.apiKey) return <span className="text-xs text-canvas-text-secondary">{t('分组暂不可用，请刷新报价')}</span>;
   const quote = quoteHuangguaNodeCost(data, config, getCachedHuangguaLivePricing());
-  if (!quote) return null;
+  if (!quote) return accountCatalog ? <span className="text-xs text-canvas-text-secondary">{t('当前规格暂无基础报价')}</span> : null;
 
   const badgeText = quote.isAutoDuration ? `≤${quote.formattedAmount}` : quote.formattedAmount;
-  const headline = quote.isAutoDuration
+  const headline = resolved.route ? t('预计基础费用 {amount}（{detail}），最终按实际用量结算。', { amount: quote.formattedAmount, detail: quote.breakdown })
+    : quote.isAutoDuration
     ? t('预估上限 {amount}（{detail}）', { amount: quote.formattedAmount, detail: quote.breakdown })
     : t('本次收费 {amount}（{detail}）', { amount: quote.formattedAmount, detail: quote.breakdown });
   const footer = balance

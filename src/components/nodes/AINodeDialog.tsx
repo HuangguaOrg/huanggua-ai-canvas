@@ -544,7 +544,7 @@ function AINodeDialog() {
     };
     try {
       const imageCapability = nodeType === 'ai-image' && !latestData.workflowId
-        ? resolveImageParameterCapability(nodeModel, nodeProvider, store.config) : undefined;
+        ? resolveImageParameterCapability(nodeModel, nodeProvider, store.config, latestData.imageSize) : undefined;
       const imageQuality = resolveConfiguredImageQuality(imageCapability, latestData.imageQuality);
       const imageBackground = resolveConfiguredImageBackground(imageCapability, latestData.imageBackground);
       const batchCount = cloudWorkflow ? 1 : Math.min(MAX_IMAGE_BATCH_COUNT, Math.max(1, Math.floor(Number(latestData.batchCount) || 1)));
@@ -1008,7 +1008,7 @@ function AINodeDialog() {
       if (!activeNodeId || !current) return;
       const modelChanged = current.model !== model.value || current.provider !== model.provider || !!current.workflowId;
       const imageCapability = nodeType === 'ai-image' && modelChanged
-        ? resolveImageParameterCapability(model.value, model.provider, state.config) : undefined;
+        ? resolveImageParameterCapability(model.value, model.provider, state.config, current.imageSize) : undefined;
       const dreaminaImage = nodeType === 'ai-image' && modelChanged && model.provider === 'dreamina'
         ? getDreaminaImageModel(model.value) : undefined;
       const imageResolutions = dreaminaImage?.resolutions ?? imageCapability?.resolutions;

@@ -3,6 +3,7 @@ import { pollStudioExecutions } from '../../services/studioExecutionService';
 import { studioWorkspace, workspaceError } from '../../services/studioWorkspaceService';
 import { Feedback } from './StudioProductionSetup';
 import StudioStagingNotice from './StudioStagingNotice';
+import StudioVideoTaskProgress from './StudioVideoTaskProgress';
 import { actionLabels, estimateShotCost, problemLabels, summarizeVideoEstimate, yuanRange, type StudioScheduleProps, type VideoSchedulePreview } from './studioVideoScheduleModel';
 
 /** Requesting an estimate is read-only. Only an explicit click can commit a batch. */
@@ -38,11 +39,11 @@ export default function StudioVideoEstimate({ scope, ids, force = false, pending
     return () => { current = false; };
   }, [disabled, projectId, episodeId, sessionId, selection, revision]);
 
-  const run = async (plan: boolean) => {
+  const run = async (action: 'plan' | 'generate' | 'recover') => {
     if (!preview || busyRef.current || disabled || submitted || refreshRequired) return;
     busyRef.current = true; setBusy(true); setNotice(undefined);
     try {
-      if (plan) {
+      if (action === 'plan') {
         planRequestId.current ??= crypto.randomUUID();
         const result = await studioWorkspace<{ status: string; error?: string }>(scope, 'video_schedule_plan', { data: {
           ...selection, expectedSessionId: sessionId, planRequestId: planRequestId.current,
@@ -54,12 +55,13 @@ export default function StudioVideoEstimate({ scope, ids, force = false, pending
           request_id: selection.request_id, ids: selection.ids, force: selection.force,
           supersedes_request_id: selection.supersedes_request_id, expectedSessionId: sessionId,
           billing_mode: 'estimate_only', plan_revision: preview.plan_revision, review_token: preview.review_token,
+          ...(action === 'recover' ? { recover_only: true } : {}),
           confirmed_request_durations: preview.video_quote?.confirmed_request_durations ?? {},
           reviewedModel: preview.reviewedModel, reviewedAccount: preview.reviewedAccount,
           reviewedResolution: preview.reviewedResolution, reviewedBudgetDisplay: preview.budget_display ?? null,
         } });
         if (result.rejected) { setNotice(result.diagnostic ?? '生成条件已变化，请刷新。'); setRefreshRequired(true); return; }
-        setSubmitted(true); setNotice('已提交，进度将在制作任务中更新。');
+        setSubmitted(true); setNotice(action === 'recover' ? '已请求取回原视频。' : '已提交，进度将在制作任务中更新。');
       }
       await pollStudioExecutions(); onDone?.();
     } catch (e) { setNotice(workspaceError(e)); setRefreshRequired(true); } finally { busyRef.current = false; setBusy(false); }
@@ -100,11 +102,13 @@ export default function StudioVideoEstimate({ scope, ids, force = false, pending
           })}</ul>
           <p className="text-canvas-text-muted">{[preview.reviewedModel, preview.reviewedResolution].filter(Boolean).join(' · ')}</p>
         </details>
-        {preview.needs_plan && <button type="button" className="ui-btn ui-btn--sm" disabled={busy || refreshRequired} onClick={() => void run(true)}>请 Agent 判断接拍</button>}
-        {(estimate.chargeable.length > 0 || preview.targets.some(t => ['active', 'recover', 'reconcile', 'reuse'].includes(t.status))) &&
-          <button type="button" className={`ui-btn ui-btn--primary ui-btn--sm ${pending ? 'w-full' : ''}`} disabled={busy || refreshRequired} onClick={() => void run(false)}>
-            {busy ? '处理中…' : estimate.chargeable.length ? `生成 ${estimate.chargeable.length} 个镜头` : '跟进原任务'}
-          </button>}
+        {preview.needs_plan && <button type="button" className="ui-btn ui-btn--sm" disabled={busy || refreshRequired} onClick={() => void run('plan')}>请 Agent 判断接拍</button>}
+        {(estimate.chargeable.length > 0 || preview.targets.some(t => t.status === 'recover')) ?
+          <button type="button" className={`ui-btn ui-btn--primary ui-btn--sm ${pending ? 'w-full' : ''}`} disabled={busy || refreshRequired} onClick={() => void run(estimate.chargeable.length ? 'generate' : 'recover')}>
+            {busy ? '处理中…' : estimate.chargeable.length ? '确认费用并生成' : '取回原视频'}
+          </button> : preview.targets.some(t => ['active', 'reconcile', 'reuse'].includes(t.status)) &&
+            <StudioVideoTaskProgress rows={preview.targets.filter(t => ['active', 'reconcile', 'reuse'].includes(t.status))
+              .map(t => ({ id: t.unit_id, label: actionLabels[t.status] }))} />}
       </> : !notice && <p role="status">正在读取本批预计费用…</p>}
       {refreshRequired && <button type="button" className="ui-btn ui-btn--sm" disabled={busy} onClick={() => { setPreview(undefined); setNotice(undefined); setRefreshRequired(false); setRevision(n => n + 1); }}>刷新估价</button>}
     </>}

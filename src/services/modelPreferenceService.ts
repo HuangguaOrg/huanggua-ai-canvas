@@ -2,7 +2,7 @@
  * modelPreferenceService — 统一 UI 新建节点的模型默认值与选择偏好读写。
  * 不读取 Store；项目上下文只由明确的 UI 新建入口传入，不回填已有节点。
  */
-import type { CanvasProject, NodeType, WorkflowDefinition } from '../types';
+import type { AppConfig, CanvasProject, NodeType, WorkflowDefinition } from '../types';
 import { getWorkflowCategory } from '../types';
 import { getGenerationNodeType } from '../utils/nodeGeneration';
 import { getProjectModelKind, parseProjectModelRef } from './projectSettingsService';
@@ -69,6 +69,7 @@ export function readNodeModelPreference(nodeType: NodeType, workflows?: readonly
 export function getPreferredNodeModel(
   nodeType: NodeType,
   projectContext?: {
+    config?: Pick<AppConfig, 'generalModels'>;
     currentProjectId: string | null;
     projects: readonly Pick<CanvasProject, 'id' | 'settings'>[];
     workflows?: readonly WorkflowDefinition[];
@@ -78,7 +79,15 @@ export function getPreferredNodeModel(
   const kind = getProjectModelKind(generationType);
   const settings = projectContext?.projects?.find((project) => project.id === projectContext.currentProjectId)?.settings;
   const projectModel = kind ? parseProjectModelRef(settings?.defaultModels?.[kind]) : null;
-  return projectModel ?? readNodeModelPreference(nodeType, projectContext?.workflows);
+  const preferred = readNodeModelPreference(nodeType, projectContext?.workflows);
+  for (const choice of [projectModel, preferred]) {
+    if (!choice) continue;
+    const id = choice.model.replace(/^general\//, '');
+    if (projectContext?.config && /^huanggua-account-(?:image|video)\//.test(id)
+      && !projectContext.config.generalModels?.some(model => model.id === id)) continue;
+    return choice;
+  }
+  return null;
 }
 
 /** 只记录用户真实选择；临时模型选择器由调用方决定是否保存。 */

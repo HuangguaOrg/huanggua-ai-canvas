@@ -542,6 +542,7 @@ export type WebSearchProviderId = 'tavily' | 'bocha' | 'zhipu-search' | 'exa';
 
 /** 用户在厂商目录中明确启用的模型，不包含凭据。 */
 export interface ProviderModelSelection {
+  canvasRoute?: import('./huangguaCanvas').CanvasRouteModel;
   id: string;
   name: string;
   category: GeneralModelCategory;
@@ -574,6 +575,8 @@ export interface ApiProviderConfig {
   name: string;
   /** 登录账号自动管理；凭据只在会话内恢复，不接受手工持久化 Key。 */
   managedBy?: 'huanggua-account';
+  /** A scoped media catalog was read. Missing quotes must remain unknown. */
+  canvasAccountCatalog?: boolean;
   /**
    * 运行期明文凭据，只存在于内存。持久化时由 providerSecretService 摘进 Rust 侧的
    * 凭据存储（Renderer 不可直读），数据库里只留 apiKeyRef，不再写入明文。
@@ -926,6 +929,7 @@ export interface AppConfig {
 
 // ── 通用模型配置 ──
 export interface GeneralModelConfig {
+  canvasRoute?: import('./huangguaCanvas').CanvasRouteModel;
   id: string;
   name: string;               // 名称
   modelId: string;            // 模型 ID

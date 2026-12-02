@@ -17,7 +17,7 @@ import socket
 import sys
 import time
 from urllib.parse import urlencode
-from windows_compat import install_resume_paths, install_render_paths, install_download_paths
+from windows_compat import install_resume_paths, install_render_paths, install_download_paths, install_project_writes
 from creative_profile import prepare_profile
 from video_batch_results import VideoBatchChecks, batch_cards, retry_batch_media
 
@@ -48,6 +48,8 @@ os.environ.update({
     "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
     "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
 })
+# Project and rollback modules import the atomic writers by name.
+install_project_writes()
 import video_specs
 import audio_workspace
 import video_admission
@@ -723,9 +725,9 @@ async def desktop_operation(operation: str, request: Request):
                         result.pop('pendingVideo', None)
             if video_account_scope and binding.get('videoBatchHistory'):
                 cards = await batch_cards(binding, video_account_scope, session_id, name,
-                    DataRootLayout.current().projects_dir / name, files, batch_checks)
+                    DataRootLayout.current().projects_dir / name, files, batch_checks, bound=selection.bound)
                 result['videoBatches'] = [c for c in cards if not result['supersededBy'] or not c.get('sessionId')]
-            result['tasks'] = await current_video_tasks(name, selection, video_account_scope)
+            result['tasks'] = await current_video_tasks(name, selection, video_account_scope, files)
             result['tasks'].extend({k: t.get(k) for k in ('task_id', 'task_type', 'status', 'resource_id', 'progress')}
                                    for t in scoped_tasks if t.get('task_type') not in ('video', 'reference_video'))
             result['artifacts'] = [a for a in result['artifacts'] if not (a['name'].startswith('scripts/') and a['name'].endswith('.json'))

@@ -2,6 +2,8 @@ import { useRef, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { taskModel } from '../../services/studioTaskModels';
 import StudioVideoEstimate from './StudioVideoEstimate';
+import StudioVideoTaskProgress from './StudioVideoTaskProgress';
+import { productionStatusLabel } from './studioChatFormatter';
 import type { StudioVideoIntent } from '../../types/studio';
 import { studioWorkspace, workspaceError } from '../../services/studioWorkspaceService';
 import { pollStudioExecutions } from '../../services/studioExecutionService';
@@ -32,8 +34,18 @@ export default function StudioVideoSchedule(props: StudioScheduleProps) {
   if (pending?.billing_mode === 'estimate_only' && pending.sessionId && pending.sessionId !== execution?.sessionId) {
     return <p role="status" className="text-xs">请回到发起这批镜头的对话核对。</p>;
   }
+  const ids = pending ? pending.ids : props.ids;
+  const videos = (execution?.tasks ?? []).filter(task => (task.task_type === 'video' || task.task_type === 'reference_video')
+    && (!ids || ids.includes(task.resource_id)));
+  const active = videos.filter(task => task.status === 'queued' || task.status === 'running');
+  const activeIds = new Set(active.map(task => task.resource_id));
+  if (!pending?.resumeConfirmed && pending?.kind !== 'budget_amendment' && active.length
+    && (!ids || ids.every(id => activeIds.has(id)))) {
+    return <StudioVideoTaskProgress rows={active.map(task => ({ id: task.resource_id, label: productionStatusLabel(task) }))} />;
+  }
   const key = JSON.stringify([epoch, props.scope.projectId, props.scope.episodeId, execution?.sessionId, videoSettings,
-    pending?.request_id, pending ? pending.ids : props.ids, Boolean(pending ? pending.force : props.force)]);
+    pending?.request_id, ids, Boolean(pending ? pending.force : props.force),
+    videos.map(task => [task.task_id, activeIds.has(task.resource_id) ? 'active' : task.status])]);
   if (execution?.videoEstimateOnly && (!pending || pending.billing_mode === 'estimate_only') && !pending?.resumeConfirmed) {
     return <StudioVideoEstimate key={key} {...props} pending={pending} sessionId={execution.sessionId ?? null} />;
   }
@@ -142,6 +154,7 @@ function LegacyStudioVideoSchedule({ scope, label, ids, force = false, pending, 
         ...intent, plan_revision: review.plan_revision, review_token: review.review_token, confirmed_request_durations: review.video_quote?.confirmed_request_durations ?? {},
         reviewedModel: review.reviewedModel, reviewedAccount: review.reviewedAccount, reviewedResolution: review.reviewedResolution, reviewedBudgetDisplay: display,
         ...(eligible.length ? { max_total_units: units ?? 0, actual_cost_shots: actual } : {}),
+        ...(!eligible.length && !amend ? { recover_only: true } : {}),
       }});
       if (result.rejected) { setNeedsRefresh(true); setNotice(result.diagnostic ?? '条件已变更，请重新预检。'); return; }
       setReview(undefined);
@@ -198,8 +211,10 @@ function LegacyStudioVideoSchedule({ scope, label, ids, force = false, pending, 
         {notice != null && <div role="alert"><Feedback value={notice} /></div>}
         <div className="flex flex-wrap justify-end gap-2">{needsRefresh && intent && <button type="button" className="ui-btn ui-btn--sm" disabled={busy} onClick={() => void request(intent, true)}>重新核对</button>}<button className="ui-btn ui-btn--sm" disabled={busy} onClick={() => setReview(undefined)}>关闭</button>
           {review.needs_plan && <button type="button" className="ui-btn ui-btn--sm" disabled={busy} onClick={() => void plan()}>请 Agent 判断接拍</button>}
-          {actionable && <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={busy || needsRefresh || !validBudget}
-            onClick={() => void submit()}>{amend ? '更新原批费用授权' : eligible.length ? '确认费用并生成' : '跟进原任务'}</button>}
+          {actionable && (eligible.length || amend || review.targets.some(t => t.status === 'recover')
+            ? <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={busy || needsRefresh || !validBudget}
+                onClick={() => void submit()}>{amend ? '更新原批费用授权' : eligible.length ? '确认费用并生成' : '取回原视频'}</button>
+            : <StudioVideoTaskProgress rows={review.targets.filter(t => t.status === 'active').map(t => ({ id: t.unit_id, label: '执行中' }))} />)}
         </div></>}
     </ModalOverlay>
   </>;

@@ -3,6 +3,7 @@
  * - Seedance 模型 → Seedance 参数（分辨率、宽高比、时长、有声视频）
  * - 其他 provider → 通用视频参数（像素分辨率、帧率、时长）
  */
+import { routedVideoCapability } from '../../../services/huangguaCanvasCapabilities';
 import Select from '../../shared/Select';
 import { Icon } from '@iconify/react';
 import ComfyH3MemorySelector from './ComfyH3MemorySelector';
@@ -421,7 +422,7 @@ export default function VideoParamSelector({
       ? selectedModel.slice(settingsConnectionId.length + 1) : selectedModel;
   const settingsDefinition = settingsConnectionId ? getProviderDefinition(settingsConnectionId, settingsConnection) : undefined;
   const settingsModel = settingsConnectionId && settingsConnection
-    && settingsDefinition?.id === 'custom-openai'
+    && !generalModel?.canvasRoute && settingsDefinition?.id === 'custom-openai'
     ? settingsConnection.selectedModels?.find((model) => model.id === settingsModelId && model.category === 'video')
     : undefined;
 
@@ -436,7 +437,8 @@ export default function VideoParamSelector({
     : undefined;
   const grsaiCapability = provider === 'grsai'
     ? getGrsaiVideoCapability(selectedModel, seedanceResolution) : undefined;
-  const generalCapability = generalModel
+  const generalCapability = generalModel?.canvasRoute ? routedVideoCapability(generalModel.canvasRoute, seedanceResolution)
+    : generalModel
     ? resolveConfiguredVideoCapability(settingsDefinition?.id, generalModel.modelId,
       generalModel.executionProfile, generalModel.videoCapability)
     : provider === 'muse' && selectedModel?.replace(/^muse\//, '') === MUSE_VIDEO_MODEL
@@ -599,7 +601,7 @@ export default function VideoParamSelector({
         ? undefined
         // 缺少帧数时与提交层共用默认秒数，不能用临时的 77 帧显示成 3 秒。
         : resolveVideoDurationSeconds(undefined, videoFrames, legacyVideoFps, maxDuration));
-  const displayedDuration = generalModel
+  const displayedDuration = (generalModel && !generalModel.canvasRoute)
     || requestedDuration === undefined
     || requestedDuration === automaticDurationValue
     ? requestedDuration

@@ -8,6 +8,8 @@
  */
 import { useEffect, useSyncExternalStore } from 'react';
 import type { AppConfig, BaseNodeData, GeneralModelConfig } from '../../types';
+import { routedImageCapability, routedVideoCapability } from '../huangguaCanvasCapabilities';
+import type { CanvasMediaPrice, CanvasRouteModel } from '../../types/huangguaCanvas';
 import type { ImageModelCapability, VideoModelCapability } from '../../types/aiTypes';
 import { HUANGGUA_ORIGIN } from '../huangguaAccountService';
 import { HUANGGUA_PROVIDER_PREFIX, isHuangguaManagedProvider } from '../huangguaManagedCredentials';
@@ -82,6 +84,7 @@ export interface HuangguaMediaCostQuote {
 }
 
 export interface ResolvedHuangguaNodeModel {
+  route?: CanvasRouteModel;
   modelId: string;
   providerConfigId: string;
   imageCapability?: ImageModelCapability;
@@ -258,7 +261,7 @@ export function resolveHuangguaNodeModel(
     const provider = config?.providers?.[generalMatch.providerConfigId];
     if (!isHuangguaProviderConnection(generalMatch.providerConfigId, provider)) return null;
     return {
-      modelId: generalMatch.modelId,
+      modelId: generalMatch.modelId, route: generalMatch.canvasRoute,
       providerConfigId: generalMatch.providerConfigId,
       imageCapability: generalMatch.imageCapability,
       videoCapability: generalMatch.videoCapability,
@@ -267,6 +270,7 @@ export function resolveHuangguaNodeModel(
 
   const accountMatch = /^(huanggua-account-(?:image|video|text))\/(.+)$/.exec(trimmed);
   if (accountMatch) {
+    if (config && !generalMatch) return null;
     return {
       modelId: decodeModelTail(accountMatch[2]),
       providerConfigId: accountMatch[1],
@@ -633,6 +637,43 @@ function countNodeMediaReferences(data: BaseNodeData): { images: number; videos:
   };
 }
 
+function priceRange(min: number, max: number): string {
+  return min === max ? formatHuangguaUsd(min) : formatHuangguaUsd(min) + '–' + formatHuangguaUsd(max);
+}
+
+export function canvasRouteTariffs(prices: CanvasMediaPrice[]): string {
+  const labels = { image: '/张', second: '/秒', task: '/次', estimated_second: '/秒（预估）' };
+  return [...new Set(prices.map(p => p.unit))].map(unit => {
+    const rows = prices.filter(p => p.unit === unit);
+    return priceRange(Math.min(...rows.map(p => p.min)), Math.max(...rows.map(p => p.max))) + labels[unit];
+  }).join(' · ');
+}
+
+function quoteCanvasRoute(data: BaseNodeData, model: ResolvedHuangguaNodeModel): HuangguaMediaCostQuote | null {
+  const route = model.route!;
+  const image = data.type === 'ai-image';
+  const size = (image ? data.imageSize ?? model.imageCapability?.defaultResolution
+    : data.seedanceResolution ?? route.defaultResolution)?.toLowerCase();
+  if (!size) return null;
+  const quality = image ? (data.imageQuality ?? routedImageCapability(route, size).defaultQuality)?.toLowerCase() : undefined;
+  const video = image ? undefined : routedVideoCapability(route, size);
+  const seconds = data.seedanceDuration ?? video?.defaultDuration;
+  if (!image && (!seconds || !video?.durations?.includes(seconds))) return null;
+  // Canvas can fan an image batch out into single-image jobs; quote all requested images.
+  const count = image ? Math.max(1, data.batchCount ?? 1) : 1;
+  const rows = route.prices.filter(p => {
+    const [resolution, q] = p.spec.toLowerCase().split('/');
+    return resolution === size && (image ? p.unit === 'image' && (!q || !quality || q === quality) : p.unit !== 'image');
+  });
+  if (!rows.length) return null;
+  const quantity = (p: CanvasMediaPrice) => p.unit === 'image' ? count : p.unit === 'task' ? 1 : seconds!;
+  const min = Math.min(...rows.map(p => p.min * quantity(p)));
+  const max = Math.max(...rows.map(p => p.max * quantity(p)));
+  const unitFormatted = canvasRouteTariffs(rows);
+  return { amountUsd: min, formattedAmount: priceRange(min, max), pricingKind: image ? 'fixed_image' : rows.every(p => p.unit === 'task') ? 'fixed_task' : 'per_second',
+    unitFormatted, breakdown: unitFormatted + ' · ' + (image ? count + ' 张' : size + (seconds ? ' · ' + seconds + ' 秒' : '')) };
+}
+
 export function quoteHuangguaNodeCost(
   data: BaseNodeData,
   config?: Pick<AppConfig, 'providers' | 'generalModels'>,
@@ -643,6 +684,8 @@ export function quoteHuangguaNodeCost(
   }
   const resolved = resolveHuangguaNodeModel(data.model, data.provider, config);
   if (!resolved) return null;
+  if (resolved.route) return quoteCanvasRoute(data, resolved);
+  if (config?.providers[resolved.providerConfigId]?.canvasAccountCatalog) return null;
 
   if (data.type === 'ai-image') {
     return quoteHuangguaImageCost({

@@ -1,4 +1,5 @@
 /** Account display state only; passwords, verification flows and grants never enter Zustand. */
+import { readCanvasDirectories } from '../services/huangguaCanvasDirectory';
 import { create } from 'zustand';
 import {
   authenticateHuanggua, authorizeHuangguaDesktop, clearHuangguaSession, closeHuangguaDashboardSession,
@@ -12,6 +13,7 @@ interface AccountState {
   phase: 'idle' | 'restoring' | 'starting' | 'verification' | 'connected' | 'error';
   account: HuangguaAccount | null;
   modelCounts: Record<string, number>;
+  canvasModelWarnings: string[];
   dialogOpen: boolean;
   busy: boolean;
   hasSession: boolean;
@@ -21,7 +23,7 @@ interface AccountState {
   startLogin: (username: string, password: string) => Promise<void>;
   verifyLogin: (code: string) => Promise<void>;
   cancelVerification: () => void;
-  refresh: () => Promise<void>;
+  refresh: (forceMediaDetails?: boolean) => Promise<void>;
   logout: () => Promise<void>;
   setDialogOpen: (open: boolean) => void;
   dispose: () => void;
@@ -42,6 +44,7 @@ export function createHuangguaAccountStore() {
   let initialized = false;
   let restoringSavedSession = false;
   let generation = 0;
+  let canvasDirectory: Awaited<ReturnType<typeof readCanvasDirectories>> | undefined;
   let refreshing: Promise<void> | undefined;
   let retryDelay = FIRST_RETRY_MS;
   let lastRefreshStarted = 0;
@@ -70,15 +73,20 @@ export function createHuangguaAccountStore() {
         if (dashboardCleanup === token) set({ notice: 'cleanup_pending' });
       }
     };
-    const connected = async (snapshot: HuangguaAccountSnapshot, attempt: number) => {
+    const connected = async (snapshot: HuangguaAccountSnapshot, attempt: number, forceMediaDetails = false) => {
       if (attempt !== generation) return;
       const isCurrent = () => attempt === generation && snapshot.account.expiresAt > Date.now();
       let counts: Record<string, number>;
-      try { counts = await syncHuangguaModels(snapshot.connections, isCurrent); }
+      try {
+        const directory = await readCanvasDirectories(snapshot, canvasDirectory, isCurrent, forceMediaDetails);
+        if (!isCurrent()) throw new Error('obsolete_account');
+        counts = await syncHuangguaModels(directory.grants, isCurrent);
+        if (isCurrent()) canvasDirectory = directory;
+      }
       catch { throw new HuangguaAuthError(isCurrent() ? 'model_sync' : 'invalid_session'); }
       if (attempt !== generation) return;
       if (!isCurrent()) throw new HuangguaAuthError('invalid_session');
-      set({ phase: 'connected', account: snapshot.account, modelCounts: counts, error: null,
+      set({ phase: 'connected', account: snapshot.account, modelCounts: counts, canvasModelWarnings: canvasDirectory?.warnings ?? [], error: null,
         busy: false, hasSession: true, notice: dashboardCleanup ? 'cleanup_pending' : null,
         ...(restoringSavedSession ? { dialogOpen: false } : {}) });
       restoringSavedSession = false;
@@ -89,6 +97,7 @@ export function createHuangguaAccountStore() {
       const attempt = ++generation;
       stop();
       refreshing = undefined;
+      canvasDirectory = undefined;
       verification = null;
       restoringSavedSession = false;
       retryDelay = FIRST_RETRY_MS;
@@ -96,7 +105,7 @@ export function createHuangguaAccountStore() {
       session = null;
       const dashboardToken = dashboardCleanup;
       dashboardCleanup = null;
-      set({ phase: 'idle', busy: true, hasSession: false, dialogOpen: true, account: null, modelCounts: {}, error, notice: null });
+      set({ phase: 'idle', busy: true, hasSession: false, dialogOpen: true, account: null, modelCounts: {}, canvasModelWarnings: [], error, notice: null });
       const [models, saved] = await Promise.allSettled([clearHuangguaModels(), clearHuangguaSession()]);
       // Signing out on this device must work even if the server is unreachable.
       if (previousSession) void revokeHuangguaSession(previousSession).catch(() => {});
@@ -138,13 +147,14 @@ export function createHuangguaAccountStore() {
       }
       if (account) await clearHuangguaModels().catch(() => {});
       if (attempt !== generation) return;
-      set({ phase: 'error', account: null, modelCounts: {}, error: code, busy: false, dialogOpen: true });
+      set({ phase: 'error', account: null, modelCounts: {}, canvasModelWarnings: [], error: code, busy: false, dialogOpen: true });
     };
     return {
-      phase: 'idle', account: null, modelCounts: {}, dialogOpen: false, busy: false, hasSession: false, error: null, notice: null,
+      phase: 'idle', account: null, modelCounts: {}, canvasModelWarnings: [], dialogOpen: false, busy: false, hasSession: false, error: null, notice: null,
       setDialogOpen: (dialogOpen) => set({ dialogOpen }),
       dispose: () => {
         ++generation;
+        canvasDirectory = undefined;
         stop();
         verification = null;
         if (typeof window !== 'undefined') window.removeEventListener('online', reconnectWhenOnline);
@@ -207,7 +217,7 @@ export function createHuangguaAccountStore() {
         if (get().busy) return;
         ++generation; verification = null; set({ phase: 'idle', error: null });
       },
-      refresh: () => {
+      refresh: (forceMediaDetails = false) => {
         if (refreshing) return refreshing;
         const saved = session;
         if (!saved || (get().busy && get().phase !== 'restoring')) return Promise.resolve();
@@ -218,7 +228,7 @@ export function createHuangguaAccountStore() {
           if (attempt !== generation) return;
           try {
             if ((get().account?.expiresAt ?? Infinity) <= Date.now()) throw new HuangguaAuthError('invalid_session');
-            await connected(await readHuangguaAccount(saved), attempt);
+            await connected(await readHuangguaAccount(saved), attempt, forceMediaDetails);
             if (attempt === generation) void cleanupDashboard();
           } catch (error) {
             await failed(error, attempt);

@@ -447,6 +447,8 @@ async def review_video_schedule(name, body, client, connect, prepare, read_bindi
     if saved and not previewing:
         if saved['request_id'] != data['request_id']:
             raise ValueError('studio_video_commit_pending')
+        if data.get('recover_only') is True and saved.get('needs_confirmation'):
+            raise ValueError('studio_video_review_changed')
         body['data'] = data = saved
         if saved.get('needs_confirmation'):
             await connect()
@@ -483,6 +485,8 @@ async def review_video_schedule(name, body, client, connect, prepare, read_bindi
             return prior
 
         needs_confirmation = amend or any(t.get('status') in ('ready', 'waiting_dependency') for t in prior.get('targets', []))
+        if data.get('recover_only') is True and needs_confirmation:
+            raise ValueError('studio_video_review_changed')
         if needs_confirmation:
             if not account_scope() or data.get('reviewedAccount') != account_scope():
                 raise ValueError('studio_video_account_changed')

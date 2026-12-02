@@ -1,40 +1,25 @@
 /** Provision account-scoped connections using the canvas' existing model protocol runtime. */
 import type { ApiProviderConfig, GeneralModelConfig, ProviderModelSelection } from '../types';
-import type { ImageModelCapability, NormalizedModelExecutionProtocol, VideoModelCapability } from '../types/aiTypes';
+import type { ImageModelCapability } from '../types/aiTypes';
 import type { HuangguaModelGrant } from './huangguaAccountService';
 import { HUANGGUA_PROVIDER_PREFIX, hydrateHuangguaProviders, isHuangguaManagedProvider, replaceHuangguaCredentials } from './huangguaManagedCredentials';
-import metadata from './huangguaModelMetadata.json';
+import { LEGACY_CANVAS_VIDEO_PROTOCOL, ROUTED_CANVAS_VIDEO_PROTOCOL } from './huangguaCanvasVideoProtocols';
+import type { CanvasRouteModel } from '../types/huangguaCanvas';
+import { legacyCanvasModel, routedImageCapability, routedVideoCapability } from './huangguaCanvasCapabilities';
 import { areSettingsMutationsFrozen } from './configPersistenceQueue';
 
-const VIDEO_PROTOCOL: NormalizedModelExecutionProtocol = {
-  version: 2, mode: 'async', auth: { type: 'bearer' },
-  submit: { method: 'POST', path: '/v2/videos', pathMode: 'origin', bodyEncoding: 'json',
-    body: { model: '{{model}}', prompt: '{{prompt}}', seconds: '{{duration}}', resolution: '{{resolution}}',
-      aspect_ratio: '{{aspectRatio}}',
-      first_frame: '{{firstImage}}', end_frame: '{{lastImage}}', images: '{{referenceImageUrls}}' } },
-  response: { type: 'json', taskIdPath: 'id', errorPath: 'error.message' },
-  poll: { method: 'GET', path: '/v2/videos/{{submit.id}}', pathMode: 'origin', intervalMs: 10000,
-    response: { statusPath: 'status', successValues: ['completed'], failureValues: ['failed', 'expired', 'cancelled'],
-      errorPath: 'error.message', progressPath: 'progress',
-      result: { mimeType: 'video/mp4', download: { method: 'GET', path: '/v2/videos/{{submit.id}}/content', pathMode: 'origin' } } } },
-};
-
-const knownModels = metadata.models as unknown as Record<string, {
-  name: string; imageCapability?: ImageModelCapability; videoCapability?: VideoModelCapability;
-}>;
-
 export function getHuangguaImageCapability(id: string): ImageModelCapability | undefined {
-  return knownModels[id]?.imageCapability;
+  return legacyCanvasModel(id)?.imageCapability;
 }
 
-export function huangguaModelSelection(category: HuangguaModelGrant['category'], id: string): ProviderModelSelection {
-  const known = knownModels[id];
+export function huangguaModelSelection(category: HuangguaModelGrant['category'], id: string, row?: CanvasRouteModel): ProviderModelSelection {
+  const known = legacyCanvasModel(id);
   return {
-    id, name: known?.name || id, provider: `${HUANGGUA_PROVIDER_PREFIX}${category}`, category,
+    id, name: row?.name || known?.name || id, ...(row ? { canvasRoute: row, description: row.family?.description } : {}), provider: `${HUANGGUA_PROVIDER_PREFIX}${category}`, category,
     ...(category === 'text' ? {} : category === 'image' ? {
       executionProfile: { preset: 'openai-gpt-image' as const }, imageReferenceRequestMode: 'edits-multipart' as const,
-      imageCapability: known?.imageCapability,
-    } : { executionProfile: { preset: 'custom' as const, protocol: structuredClone(VIDEO_PROTOCOL) }, videoCapability: known?.videoCapability }),
+      imageCapability: row ? routedImageCapability(row) : known?.imageCapability,
+    } : { executionProfile: { preset: 'custom' as const, protocol: structuredClone(row ? ROUTED_CANVAS_VIDEO_PROTOCOL : LEGACY_CANVAS_VIDEO_PROTOCOL) }, videoCapability: row ? routedVideoCapability(row) : known?.videoCapability }),
   };
 }
 
@@ -42,8 +27,12 @@ export function buildHuangguaConnections(grants: HuangguaModelGrant[]): Record<s
   const labels = { text: '文本', image: '图片', video: '视频' };
   return Object.fromEntries(grants.filter((grant) => grant.models.length > 0).map((grant) => {
     const id = `${HUANGGUA_PROVIDER_PREFIX}${grant.category}`;
-    const models = grant.models.map((model) => huangguaModelSelection(grant.category, model));
+    const models = grant.models.map(model => huangguaModelSelection(grant.category, model, Object.hasOwn(grant.routes ?? {}, model) ? grant.routes?.[model] : undefined));
+    for (const id of Object.keys(grant.aliasRows ?? {}).sort()) {
+      models.push(huangguaModelSelection(grant.category, id, grant.aliasRows![id]));
+    }
     return [id, { name: `黄瓜 AI · ${labels[grant.category]}`, managedBy: 'huanggua-account',
+      ...(grant.routes ? { canvasAccountCatalog: true } : {}),
       apiKey: '', baseUrl: 'https://huanggua.my/v1', catalogId: 'custom-openai', chatApiProtocol: 'openai-compatible',
       selectedModels: models, catalogModels: models, visibleModelCategories: [grant.category] } satisfies ApiProviderConfig];
   }));
@@ -75,6 +64,7 @@ export async function syncHuangguaModels(grants: HuangguaModelGrant[], isCurrent
   const models: GeneralModelConfig[] = Object.entries(created).flatMap(([providerConfigId, provider]) =>
     (provider.selectedModels ?? []).map((model) => ({ id: `${providerConfigId}/${encodeURIComponent(model.id)}`,
       name: model.name, modelId: model.id, category: model.category, providerConfigId,
+      ...(model.canvasRoute ? { canvasRoute: model.canvasRoute, description: model.description } : {}),
       executionProfile: model.executionProfile, imageReferenceRequestMode: model.imageReferenceRequestMode,
       imageCapability: model.imageCapability, videoCapability: model.videoCapability })));
   replaceHuangguaCredentials(grants.map((grant) => [`${HUANGGUA_PROVIDER_PREFIX}${grant.category}`, grant.apiKey]));
@@ -87,7 +77,9 @@ export async function syncHuangguaModels(grants: HuangguaModelGrant[], isCurrent
       return (models.find((m) => m.category === 'text' && /^gpt-/i.test(m.modelId) && !/(image|audio|realtime)/i.test(m.modelId))
         ?? models.find((m) => m.category === 'text'))?.id;
     }
-    return models.find((m) => m.category === category)?.id;
+    const available = models.filter(model => model.category === category && !model.canvasRoute?.aliasOf
+      && (category !== 'video' || !model.canvasRoute || model.canvasRoute.secondsByResolution));
+    return (available.find(model => model.canvasRoute?.family?.recommended) ?? available[0])?.id;
   };
   const wasDirty = !!state.configDirty;
   state.updateConfig({ providers: hydrateHuangguaProviders({ ...providers, ...created }), generalModels: [...retained, ...models],
@@ -100,7 +92,7 @@ export async function syncHuangguaModels(grants: HuangguaModelGrant[], isCurrent
   }
   // An already-open studio has its own filtered catalog; keep it in sync on login and refresh.
   if (isCurrent()) await useAppStore.getState().refreshStudioModels?.();
-  return Object.fromEntries(['text', 'image', 'video'].map((category) => [category, models.filter((m) => m.category === category).length]));
+  return Object.fromEntries(['text', 'image', 'video'].map((category) => [category, models.filter((m) => m.category === category && !m.canvasRoute?.aliasOf).length]));
 }
 
 /** Drop secrets synchronously, then remove only the account-owned connections. Project references remain reusable. */

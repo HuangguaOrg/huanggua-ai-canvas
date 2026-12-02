@@ -601,7 +601,7 @@ export default function PromptPanel({
     ? getDreaminaImageModel(selectedModel)
     : undefined;
   const imageCapability = nodeType === 'ai-image' && !dreaminaImageModel
-    ? resolveImageParameterCapability(selectedModel, selectedProvider, imageModelConfig)
+    ? resolveImageParameterCapability(selectedModel, selectedProvider, imageModelConfig, imageSize)
     : undefined;
   const imageOutputsPerJob = nodeType === 'ai-image' && !selectedWorkflowId
     ? resolveImageOutputsPerJob(selectedModel, selectedProvider, imageModelConfig) : 1;
@@ -617,7 +617,7 @@ export default function PromptPanel({
   const imageModelId = imageGeneralModel?.modelId
     ?? (imageConnectionId && selectedModel?.startsWith(`${imageConnectionId}/`)
       ? selectedModel.slice(imageConnectionId.length + 1) : selectedModel);
-  const imageSettingsModel = imageConnectionId && imageConnection
+  const imageSettingsModel = !imageGeneralModel?.canvasRoute && imageConnectionId && imageConnection
     && getProviderDefinition(imageConnectionId, imageConnection)?.id === 'custom-openai'
     ? imageConnection.selectedModels?.find((model) => model.id === imageModelId && model.category === 'image')
     : undefined;
@@ -638,6 +638,7 @@ export default function PromptPanel({
 
   useEffect(() => {
     if (nodeType !== 'ai-image') return;
+    if (/^(?:general\/)?huanggua-account-image\//.test(selectedModel ?? '') && (!imageGeneralModel || !imageConnection?.apiKey)) return;
     const normalizedSize = imageSize?.toLowerCase();
     const supportedSize = imageResolutions?.some(
       (size) => size.toLowerCase() === normalizedSize,
@@ -675,6 +676,9 @@ export default function PromptPanel({
     }
   }, [
     nodeType,
+    selectedModel,
+    imageGeneralModel,
+    imageConnection,
     dreaminaImageModel,
     imageCapability,
     imageResolutions,

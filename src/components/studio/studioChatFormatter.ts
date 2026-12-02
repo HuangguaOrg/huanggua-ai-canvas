@@ -438,7 +438,8 @@ const productionStatusLabels: Record<string, string> = {
   queued: '排队中', running: '执行中', succeeded: '已完成', failed: '失败', cancelled: '已取消',
   waiting_dependency: '等待前镜尾帧', media_capacity_busy: '本机等待平台空位', waiting_price: '等待报价',
   confirmation_required: '待确认费用', check_original_order: '正在核对原单',
-  accepted: '平台已接单', awaiting_artifact: '已生成待取回', artifact_download_pending: '已生成待取回',
+  accepted: '正在生成', awaiting_artifact: '已生成待取回', artifact_download_pending: '已生成待取回',
+  local_save_pending: '已生成，待恢复到分镜',
   confirmation_renewed: '已确认，等待重新核价', refreshing_references: '正在重新暂存素材',
 };
 

@@ -22,6 +22,7 @@ import { resolveConfiguredImageBackground, resolveConfiguredImageQuality } from 
 import { getImageSizePresets, resolveImageDimensions } from './modelSizeProfiles';
 import { getImageCapabilityTemplate } from './modelCapabilityTemplates';
 import { isHuangguaManagedProvider } from '../huangguaManagedCredentials';
+import { routedImageCapability } from '../huangguaCanvasCapabilities';
 import { getHuangguaImageCapability } from '../huangguaModelConnectionService';
 
 /* ── 生图能力表 ── */
@@ -500,6 +501,7 @@ export function resolveImageParameterCapability(
   model: string | undefined,
   provider: string | undefined,
   config: Pick<AppConfig, 'providers' | 'generalModels'>,
+  resolution?: string,
 ): ImageCapability | undefined {
   if (!model) return undefined;
   const generalModel = provider === 'general'
@@ -513,7 +515,9 @@ export function resolveImageParameterCapability(
   const huangguaImageCapability = connectionId && isHuangguaManagedProvider(connectionId, config.providers[connectionId])
     ? getHuangguaImageCapability(modelId)
     : undefined;
-  const declared = huangguaImageCapability ?? generalModel?.imageCapability ?? selection?.imageCapability;
+  const declared = generalModel?.canvasRoute && isHuangguaManagedProvider(generalModel.providerConfigId, config.providers[generalModel.providerConfigId])
+    ? routedImageCapability(generalModel.canvasRoute, resolution)
+    : huangguaImageCapability ?? generalModel?.imageCapability ?? selection?.imageCapability;
   const catalogModel = definition?.models?.find((item) => item.id === modelId && item.category === 'image');
   // CCC 已确认的原生 Images 合同在生成入口优先于旧连接协议，参数面板必须使用相同边界。
   const catalogStandard = definition?.id === 'cccapi' && catalogModel?.imageReferenceRequestMode === 'edits-multipart';
@@ -593,8 +597,9 @@ export function resolveImageExecutionCapability(
   model: string | undefined,
   provider: string | undefined,
   config: Pick<AppConfig, 'providers' | 'generalModels'>,
+  resolution?: string,
 ): ImageModelCapability | undefined {
-  const capability = resolveImageParameterCapability(model, provider, config);
+  const capability = resolveImageParameterCapability(model, provider, config, resolution);
   if (!capability) return undefined;
   return { ...capability,
     resolutions: capability.resolutions?.length ? capability.resolutions : undefined,
