@@ -21,7 +21,7 @@ import { APIMART_OMNI_MODELS, APIMART_UPDATED_VIDEO_MODELS, isLegacyApimartOmni,
 import { GRSAI_ADDED_MODELS } from '../../../services/ai/grsaiModels';
 import { resolveAudioParameterCapability } from '../../../services/ai/mediaModelCapabilities';
 import { getProviderDefinition } from '../../../services/ai/providerCatalogService';
-import { getHuangguaModelTariffSummary, isHuangguaProviderConnection } from '../../../services/billing/huangguaPricing';
+import { canvasRouteTariffs, getHuangguaModelTariffSummary, isHuangguaProviderConnection } from '../../../services/billing/huangguaPricing';
 
 export type MediaModelKind = 'image' | 'video' | 'audio';
 
@@ -1071,6 +1071,12 @@ function describeGeneralModel(
     (model.category === 'image' || model.category === 'video')
     && isHuangguaProviderConnection(model.providerConfigId, provider)
   ) {
+    if (model.canvasRoute) {
+      if (provider && !provider.apiKey) return '分组暂不可用，请刷新模型列表';
+      const rates = canvasRouteTariffs(model.canvasRoute.prices);
+      return [model.description, model.canvasRoute.family?.recommended ? '推荐档位' : '', rates || '暂无基础报价'].filter(Boolean).join(' · ');
+    }
+    if (provider?.canvasAccountCatalog) return [model.description, '暂无分组基础报价'].filter(Boolean).join(' · ');
     const tariff = getHuangguaModelTariffSummary(model.modelId);
     if (tariff) {
       return model.description?.trim() ? `${tariff.unitBadge} · ${model.description.trim()}` : tariff.unitBadge;
@@ -1094,6 +1100,12 @@ function dedicatedGeneralModelGroup(
 ): GeneralModelGroupPresentation | null {
   const provider = config?.providers[model.providerConfigId];
   const definition = getProviderDefinition(model.providerConfigId, provider);
+  if (model.canvasRoute) {
+    const family = model.canvasRoute.family;
+    const groupName = provider?.name || '黄瓜 AI';
+    return { id: 'general-provider-' + model.providerConfigId + (family ? '/' + family.id : ''),
+      name: family?.name || groupName, description: family ? groupName + ' · 选择档位' : groupName, badgeText: '黄瓜' };
+  }
   const menu = definition?.policy.modelMenuGroup;
   if (!definition || !menu) return null;
   return {
@@ -1105,6 +1117,8 @@ function dedicatedGeneralModelGroup(
 }
 
 function generalModelLabel(model: GeneralModelConfig, config?: ProviderModelVisibilityConfig): string {
+  const family = model.canvasRoute?.family;
+  if (family) return family.name + ' · ' + family.variant;
   const provider = config?.providers[model.providerConfigId];
   const catalogId = getProviderDefinition(model.providerConfigId, provider)?.id;
   const group = catalogId === 'cccapi' ? provider?.cccGroup?.trim()
@@ -1139,7 +1153,7 @@ export function getGeneralModelGroups(
   const genericModels: ModelOption[] = [];
   for (const model of generalModels) {
     if (
-      !CATEGORY_TO_NODE_TYPES[model.category].includes(nodeType)
+      model.canvasRoute?.aliasOf || !CATEGORY_TO_NODE_TYPES[model.category].includes(nodeType)
       || !isProviderCategoryVisible(config, model.providerConfigId, model.category)
     ) continue;
     const option = createGeneralModelOption(model, config);
@@ -1171,6 +1185,7 @@ export function getMediaModelOptions(
   generalModels: GeneralModelConfig[] = [],
   config?: ProviderModelVisibilityConfig,
   workflows: WorkflowDefinition[] = [],
+  boundModelRef?: string,
 ): MediaModelOption[] {
   const mediaTargets: Array<{ mediaKind: MediaModelKind; nodeType: NodeType }> = [
     { mediaKind: 'image', nodeType: 'ai-image' },
@@ -1194,7 +1209,7 @@ export function getMediaModelOptions(
 
   const custom: MediaModelOption[] = generalModels
     .filter((model) => (
-      (model.category === 'image'
+      (!model.canvasRoute?.aliasOf || boundModelRef === 'general/' + model.id) && (model.category === 'image'
         || model.category === 'video'
         || model.category === 'audio')
       && (!config || isProviderCategoryVisible(
@@ -1273,7 +1288,7 @@ export function findMediaModelOption(
     modelRef = 'apimart/gemini-omni-1.1-flash-ext';
   }
   const normalized = modelRef.startsWith('general/') ? modelRef : `general/${modelRef}`;
-  return getMediaModelOptions(generalModels, config, workflows).find(
+  return getMediaModelOptions(generalModels, config, workflows, normalized).find(
     (model) => model.value === modelRef || model.value === normalized,
   );
 }

@@ -34,6 +34,8 @@ export interface StandardImageParams {
   modelName: string;
   prompt: string;
   dimensions: { width: number; height: number };
+  routeSpec?: { resolution?: string; ratio?: string };
+  checkAccount?: () => void;
   imageQuality?: string;
   imageBackground?: string;
   imageUrls?: string[];
@@ -92,7 +94,7 @@ async function loadReferenceImage(
 }
 
 async function buildImageEditsBody(
-  params: Pick<StandardImageParams, 'modelName' | 'prompt' | 'imageUrls' | 'imageQuality' | 'imageBackground' | 'characterPaintMask'>,
+  params: Pick<StandardImageParams, 'modelName' | 'prompt' | 'imageUrls' | 'imageQuality' | 'imageBackground' | 'characterPaintMask' | 'routeSpec'>,
   count: number,
   size: string,
   signal?: AbortSignal,
@@ -102,7 +104,10 @@ async function buildImageEditsBody(
   formData.append('model', params.modelName);
   formData.append('prompt', params.prompt);
   formData.append('n', String(count));
-  formData.append('size', size);
+  if (params.routeSpec) {
+    if (params.routeSpec.resolution) formData.append('resolution', params.routeSpec.resolution);
+    if (params.routeSpec.ratio) formData.append('aspect_ratio', params.routeSpec.ratio);
+  } else formData.append('size', size);
   if (params.imageQuality) formData.append('quality', params.imageQuality);
   if (params.imageBackground) formData.append('background', params.imageBackground);
   if (params.imageBackground === 'transparent') formData.append('output_format', 'png');
@@ -149,9 +154,10 @@ async function requestStandardImages(
   sensitive = false,
 ): Promise<Response> {
   const { apiKey, baseUrl, modelName, prompt, dimensions, imageUrls = [] } = params;
-  const send = (url: string, init: RequestInit) => sensitive
-    ? corsSafeFetch(url, init, { sensitive: true })
-    : corsSafeFetch(url, init);
+  const send = (url: string, init: RequestInit) => {
+    params.checkAccount?.();
+    return sensitive || params.checkAccount ? corsSafeFetch(url, init, { sensitive: true }) : corsSafeFetch(url, init);
+  };
 
   const sizeStr = formatImageSizeForModel(modelName, dimensions);
   if (imageUrls.length > 0 && params.imageReferenceRequestMode === 'edits-multipart') {
@@ -162,6 +168,7 @@ async function requestStandardImages(
     const startedAt = Date.now();
     try {
       signal?.throwIfAborted();
+      params.checkAccount?.();
       await beforeSend?.();
       const response = await send(apiUrl, {
         method: 'POST', headers: buildMultipartAuthHeaders(apiKey), body, signal,
@@ -185,9 +192,15 @@ async function requestStandardImages(
     imageUrls,
     imageReferenceRequestMode: params.imageReferenceRequestMode,
   });
+  if (params.routeSpec) {
+    delete requestBody.size;
+    if (params.routeSpec.resolution) requestBody.resolution = params.routeSpec.resolution;
+    if (params.routeSpec.ratio) requestBody.aspect_ratio = params.routeSpec.ratio;
+  }
   if (isOpenAIGptImageModel(modelName)) delete requestBody.response_format;
 
   signal?.throwIfAborted();
+  params.checkAccount?.();
   await beforeSend?.();
   return send(apiUrl, {
     method: 'POST',
@@ -376,7 +389,7 @@ export async function generateImageStandardBatch(
       }
       return await runNativeCharacterImageTask({ guard: characterGuard, modelRef: params.modelRef ?? `${connectionId}/${params.modelName}`,
         connectionId, dimensions: params.dimensions, expectedCount: requestedCount, signal,
-        requestMaterial: [params.baseUrl, params.modelName, params.prompt, params.dimensions, params.imageQuality,
+        requestMaterial: [params.baseUrl, params.modelName, params.prompt, params.dimensions, ...(params.routeSpec ? [params.routeSpec] : []), params.imageQuality,
           params.imageBackground, params.imageReferenceRequestMode, requestedCount, referenceIdentity],
         mediaDownloadAccess,
         execute: async (beforePost) => (await execute(beforePost)).map((result) => result.url),
@@ -398,7 +411,7 @@ export async function generateImageStandardBatch(
       return await runNativeBuiltinImageTask({ nodeId: params.nodeId, mode: params.asyncTaskProvider === 'cccapi' ? 'ccc' : 'standard',
         modelId: params.modelName, modelRef: params.modelRef, connectionId, baseUrl: params.baseUrl, expectedCount: requestedCount,
         secrets: [params.apiKey],
-        requestMaterial: [params.modelName, params.prompt, params.dimensions, params.imageQuality, params.imageBackground, params.imageUrls, params.imageReferenceRequestMode, requestedCount, multipartMaterial],
+        requestMaterial: [params.modelName, params.prompt, params.dimensions, ...(params.routeSpec ? [params.routeSpec] : []), params.imageQuality, params.imageBackground, params.imageUrls, params.imageReferenceRequestMode, requestedCount, multipartMaterial],
         signal, beforeSubmit: params.beforeSubmit, mediaDownloadAccess: createMediaDownloadAccess(connectionId, params.baseUrl, { type: 'bearer' }),
         execute: async (beforePost) => {
           const response = await requestStandardImages(params, requestedCount, signal, beforePost, preparedMultipart, isCharacterImageTaskContext(params.beforeSubmit));
@@ -425,7 +438,7 @@ export async function generateImageStandardBatch(
     const initialResponse = await requestStandardImages(params, requestedCount, signal);
 
     // User-configured OpenAI-compatible endpoints do not always implement n.
-    if (!initialResponse.ok && requestedCount > 1 && [400, 422].includes(initialResponse.status)) {
+    if (!params.routeSpec && !initialResponse.ok && requestedCount > 1 && [400, 422].includes(initialResponse.status)) {
       const fallback = await runBatchTasks(requestedCount, 3, async () => {
         const response = await requestStandardImages(params, 1, signal);
         const results = await parseStandardResponse(response, params.dimensions);
@@ -441,6 +454,7 @@ export async function generateImageStandardBatch(
 
     const initialResults = await parseStandardResponse(initialResponse, params.dimensions);
     if (initialResults.length === 0) throw new Error('图片生成返回结果为空');
+    if (params.routeSpec) return { requestedCount, results: initialResults.slice(0, requestedCount), failedCount: Math.max(0, requestedCount - initialResults.length) };
     if (initialResults.length >= requestedCount) {
       return { requestedCount, results: initialResults.slice(0, requestedCount), failedCount: 0 };
     }

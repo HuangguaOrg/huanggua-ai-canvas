@@ -15,6 +15,7 @@ import { splitCommaSeparatedUrls } from './ai/helpers';
 import { createMediaDownloadAccess } from './ai/mediaDownloadAccess';
 import { VIDEO_POLL_MAX_DURATION_MS } from './pollManager';
 import { resolveNativeProtocolConnection } from './nativeProtocolConnection';
+import { isHuangguaManagedProvider } from './huangguaManagedCredentials';
 import { resolveNativeRecoveryProtocol } from './nativeProtocolRecovery';
 import { resolveNativeProtocolContext } from './nativeModelProtocolTask';
 import { nativeMediaLocalOutputs } from './nativeMediaCollection';
@@ -102,9 +103,17 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
   const provider = useAppStore.getState().config.providers[record.providerConfigId];
   if (!provider?.apiKey) throw new Error('缺少原视频连接的 API Key，原任务已保留');
   const generalExpected = record.recovery?.kind === 'general-protocol' || record.modelRef?.startsWith('general/') === true;
-  const general = generalExpected ? resolveNativeProtocolConnection(record) : undefined;
+  const recoveredId = record.recovery?.kind === 'general-protocol' ? record.recovery.modelId : undefined;
+  const canvasVideo = record.category === 'video' && record.providerConfigId === 'huanggua-account-video'
+    && isHuangguaManagedProvider(record.providerConfigId, provider) && provider.baseUrl === 'https://huanggua.my/v1'
+    && !!recoveredId && record.modelRef === 'general/' + record.providerConfigId + '/' + encodeURIComponent(recoveredId);
+  // A delisted model can still claim its own receipt. Only the original digest-matched query is used.
+  const general = (generalExpected ? resolveNativeProtocolConnection(record) : undefined) ?? (canvasVideo ? {
+    model: { modelId: recoveredId!, category: 'video' as const, executionProfile: undefined },
+    providerConfigId: record.providerConfigId, baseUrl: provider.baseUrl,
+  } : undefined);
   const generalProtocol = general && await resolveNativeRecoveryProtocol({
-    modelId: general.model.modelId, profile: general.model.executionProfile,
+    modelId: general.model.modelId, profile: general.model.executionProfile, canvasVideo,
     ...(record.category === 'video' ? { catalogId: resolveProviderCatalogId(record.providerConfigId, provider) } : {}),
     protocolDigest: record.protocolDigest,
     ...(record.recovery?.kind === 'general-protocol' ? { queryDigest: record.recovery.digest } : {}),
@@ -137,7 +146,7 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
           ? { resultUrlFallbackPaths: [...new Set(RELAYON_VIDEO_RESULT_URL_PATHS)] } : {}) };
       const result = await pollResolvedModelProtocol(poll, provider.apiKey!, controller.signal, baseUrl,
         catalogId === 'minimax' && usesMinimaxModelProtocol(general!.model.modelId, general!.model.executionProfile) ? assertMinimaxQueryResponse : undefined,
-        getProviderPolicy(catalogId).upload === 'volcengine-tos');
+        canvasVideo || getProviderPolicy(catalogId).upload === 'volcengine-tos');
       assertModelProtocolResult(record.category, result);
       if (!result.urls?.length || result.urls.length > 128) throw new Error('原媒体产物集合为空或超过安全上限，原任务保留');
       return { urls: result.urls };

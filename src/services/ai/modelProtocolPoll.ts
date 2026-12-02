@@ -227,6 +227,7 @@ async function pollResolvedModelProtocolRequest(
   const failureValues = new Set(poll.failureValues.map(normalizeStatus));
   const retry = resolvePollRetryConfig(poll.retry);
   const retryHttpStatuses = new Set(retry.httpStatuses);
+  let contentUrl = poll.resultDownload?.url;
   const pollStartedAt = Date.now();
   let consecutiveErrors = 0;
   let pendingExtraDelayMs = 0;
@@ -278,7 +279,20 @@ async function pollResolvedModelProtocolRequest(
     isComplete: (payload) => {
       const status = normalizeStatus(readModelProtocolFirstScalar(payload, poll.statusPath));
       if (!successValues.has(status)) return null;
-      if (poll.resultDownload) return {};
+      if (poll.resultDownload) {
+        const expected = new URL(poll.resultDownload.url);
+        if (sensitive && expected.origin === 'https://huanggua.my' && /^\/v1\/videos\/[^/]+\/content$/.test(expected.pathname)) {
+          const signed = readModelProtocolFirstScalar(payload, 'download_url');
+          if (typeof signed === 'string' && signed) {
+            const actual = new URL(signed, poll.url);
+            if (actual.origin !== expected.origin || actual.pathname !== expected.pathname || actual.username || actual.password || actual.hash) {
+              throw new Error('视频成品地址与原任务不匹配');
+            }
+            contentUrl = actual.href;
+          }
+        }
+        return {};
+      }
       const resultUrlPaths = [poll.resultUrlPath, ...(poll.resultUrlFallbackPaths ?? [])].filter(
         (path): path is string => typeof path === 'string' && path.length > 0,
       );
@@ -326,7 +340,7 @@ async function pollResolvedModelProtocolRequest(
     const download = poll.resultDownload;
     return {
       urls: await withPollRequestDeadline((querySignal) => fetchSameOriginResultUrls(
-        [download.url], allowedBaseUrl!, poll.auth, apiKey,
+        [contentUrl ?? download.url], allowedBaseUrl!, poll.auth, apiKey,
         poll.resultMimeType, querySignal, download.headers, sensitive,
       ), signal),
     };

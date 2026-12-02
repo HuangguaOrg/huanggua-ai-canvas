@@ -13,11 +13,35 @@ from uuid import uuid4
 import httpx
 
 import video_admission
-from video_batch_results import VideoBatchChecks, batch_cards, remember_batch, retry_batch_media
+from video_batch_results import VideoBatchChecks, archived_after_save_error, batch_cards, remember_batch, retry_batch_media
 from workspace_api import review_video_schedule
 
 
 class EstimateFlowTest(unittest.IsolatedAsyncioTestCase):
+    def test_save_recovery_uses_only_original_order_and_verified_version(self):
+        from lib.artifacts.version_manager import VersionManager, VersionSnapshotCorruptedError
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            versions = VersionManager(root)
+            shot = 'E1S42'
+            task = dict(project_name='project', resource_id=shot, task_type='video', task_id='original')
+            source = root / 'clip.mp4'
+            for task_id in ('original', 'newer'):
+                source.write_bytes(task_id.encode())
+                versions.add_version('videos', shot, '', source_file=source, execution_task_id=task_id,
+                                     huanggua_job_id='job-' + task_id)
+            with patch('lib.project.project_manager.get_project_manager') as manager:
+                manager.return_value.get_project_path.return_value = root
+                self.assertIsNone(archived_after_save_error(task, 'job-newer'))
+                recovered = archived_after_save_error(task, 'job-original')
+                self.assertEqual(recovered['version'], 1)
+                self.assertFalse(recovered['selected_current'])
+                self.assertEqual(recovered['local_save_digest'], hashlib.sha256(b'original').hexdigest())
+                self.assertEqual(versions.get_current_version('videos', shot), 2)
+                (root / recovered['file_path']).write_bytes(b'corrupt')
+                with self.assertRaises(VersionSnapshotCorruptedError):
+                    archived_after_save_error(task, 'job-original')
+
     async def test_capability_and_approval_receipt_are_explicit(self):
         seen = []
         batch = uuid4().hex
@@ -70,8 +94,14 @@ class EstimateFlowTest(unittest.IsolatedAsyncioTestCase):
                     estimate_only=lambda: True, origin_for=origin)
             data = {'request_id': rid, 'reviewedAccount': 'owner', 'billing_mode':'estimate_only',
                     'expectedSessionId':'chat-A', 'review_token':'scope-proof'}
+            with self.assertRaisesRegex(ValueError, 'review_changed'):
+                await run({**data, 'recover_only': True})
+            self.assertEqual(counts, {'confirm': 0, 'submit': 0})
             with self.assertRaises(httpx.ReadTimeout):
                 await run(data)
+            with self.assertRaisesRegex(ValueError, 'review_changed'):
+                await run({**data, 'recover_only': True})
+            self.assertEqual(counts, {'confirm': 1, 'submit': 1})
             state['session_id'] = 'chat-B'
             with self.assertRaisesRegex(ValueError, 'session'):
                 await run(data)
@@ -132,6 +162,19 @@ class EstimateFlowTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual((await cards('acct','a'))[0]['shots'][0]['check'], 'checking')
                         await asyncio.gather(*checks.running.values())
                         self.assertIn((await cards('acct','a'))[0]['shots'][0]['check'], ('black','black_and_freeze'))
+                    # A paid history version is playable even if the local project write failed.
+                    async with engine.begin() as db:
+                        await db.exec_driver_sql("UPDATE tasks SET result_json=? WHERE task_id='t'",
+                                                 (json.dumps({'version': 2, 'local_save_digest': digests[1]}),))
+                    clip = 'videos/scene_E1S13.mp4'
+                    files[clip] = {'id': digests[1], 'kind': 'video'}
+                    pending = (await cards('acct', 'a'))[0]['shots'][0]
+                    self.assertEqual((pending['version'], pending['restoreCategory'], pending['waitReason']),
+                                     (2, 'videos', 'local_save_pending'))
+                    bound_cards = await batch_cards(binding, 'acct', 'a', 'serial', root, files, checks,
+                                                    bound={'E1S13': clip})
+                    self.assertNotIn('waitReason', bound_cards[0]['shots'][0])
+                    await asyncio.gather(*checks.running.values())
             finally:
                 await engine.dispose()
 

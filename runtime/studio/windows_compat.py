@@ -1,6 +1,40 @@
 """Local compatibility shim for the pinned SDK's Windows resume exporter."""
 import os
+import time
+from functools import wraps
 from pathlib import Path
+
+
+class ProjectFileBusy(PermissionError):
+    """A Windows sharing conflict persisted through the atomic writer's retries."""
+
+
+def _retry_atomic_write(write):
+    @wraps(write)
+    def wrapped(path, data):
+        for delay in (0.025, 0.05, 0.1, 0.2, 0.4, None):
+            try:
+                return write(path, data)
+            except PermissionError as exc:
+                # filename2 identifies the replace destination. Do not retry temp-file
+                # creation, serialization, or unrelated access/permission failures.
+                if (getattr(exc, 'winerror', None) not in (5, 32, 33)
+                        or not exc.filename2 or Path(exc.filename2) != Path(path)):
+                    raise
+                if delay is None:
+                    raise ProjectFileBusy('项目文件暂时无法替换') from exc
+                time.sleep(delay)
+    return wrapped
+
+
+def install_project_writes():
+    if os.name != 'nt':
+        return
+    from lib.infra import json_io
+    if not getattr(json_io, '_huanggua_write_retry', False):
+        json_io.atomic_write_json = _retry_atomic_write(json_io.atomic_write_json)
+        json_io.atomic_write_bytes = _retry_atomic_write(json_io.atomic_write_bytes)
+        json_io._huanggua_write_retry = True
 
 
 def extended_path(path: Path) -> Path:

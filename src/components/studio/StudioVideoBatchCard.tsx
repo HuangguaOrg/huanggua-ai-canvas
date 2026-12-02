@@ -5,6 +5,7 @@ import type { StudioArtifact, StudioBatchShot, StudioVideoBatch } from '../../ty
 import { StudioChatMedia } from './StudioChatMedia';
 import { productionStatusLabel } from './studioChatFormatter';
 import StudioVideoSchedule from './StudioVideoSchedule';
+import StudioVersions from './StudioVersions';
 import { Feedback } from './StudioProductionSetup';
 
 export type StudioBatchNavigation = (action: 'shots' | 'delivery', shot?: string) => void;
@@ -19,6 +20,7 @@ const fundingLabels: Record<string, string> = {
 };
 
 function shotLabel(shot: StudioBatchShot, available: boolean): string {
+  if (shot.waitReason === 'local_save_pending') return '已生成，待恢复到分镜';
   if (shot.code && ['failed', 'blocked'].includes(shot.status) && fundingLabels[shot.code]) return fundingLabels[shot.code];
   if (shot.status === 'recover') return '原视频待取回';
   if (shot.status === 'reconcile') return '正在核对原任务';
@@ -48,7 +50,8 @@ export default function StudioVideoBatchCard({ batch, artifacts, scope, referenc
   const missingLocal = batch.shots.some((s, i) => ['succeeded','skipped','reuse'].includes(s.status) && files[i] && !playable(files[i]));
   const final = batch.shots.length > 0 && (done === batch.shots.length || batch.shots.every(s =>
     ['succeeded', 'failed', 'blocked', 'cancelled', 'reuse', 'skipped'].includes(s.status)));
-  const allPlayable = done === batch.shots.length && done > 0;
+  const pendingSave = batch.shots.some(s => s.waitReason === 'local_save_pending');
+  const allPlayable = done === batch.shots.length && done > 0 && !pendingSave;
   const checking = imported > done && batch.shots.some(s => s.check === 'checking');
   const incompleteCheck = imported > done && !checking;
   const changed = insufficient.length > 0;
@@ -74,6 +77,7 @@ export default function StudioVideoBatchCard({ batch, artifacts, scope, referenc
   };
   return <section data-studio-batch={batch.requestId} className="w-full min-w-0 max-w-lg space-y-2 rounded-lg border border-canvas-border bg-canvas-card p-3 text-xs" aria-label="分镜生成结果">
     <p className="font-medium" role="status">{allPlayable ? `${done} 个镜头已取回，${warning ? '请先回看 ' + warning.id + '。' : '可以预览。'}`
+      : pendingSave ? '成片已保存在历史版本中，部分视频待恢复到分镜。'
       : checking ? `已取回 ${imported}/${batch.shots.length} 镜，正在检查本地视频。`
       : incompleteCheck ? `已取回 ${imported}/${batch.shots.length} 镜，请手动检查未核验的视频。`
       : final && failed.length ? `本批已结束，${done} 个镜头可预览，${failed.length} 个待处理。`
@@ -87,6 +91,8 @@ export default function StudioVideoBatchCard({ batch, artifacts, scope, referenc
         {shot.check && checkLabels[shot.check] && <p className="text-canvas-text-secondary">{checkLabels[shot.check]}</p>}
         {!fundingLabels[shot.code ?? ''] && (shot.reason || shot.status === 'failed') && <p className="break-words">{shot.reason || '本次失败没有可核对的原因，请查看原任务。'}</p>}
         {playable(file) && file?.url && <StudioChatMedia key={file.id} media={{ kind: 'video', url: file.url, label: shot.id }} />}
+        {!readOnly && shot.waitReason === 'local_save_pending' && shot.restoreCategory && shot.version &&
+          <StudioVersions scope={scope} category={shot.restoreCategory} name={shot.id} restoreVersion={shot.version} artifacts={[...artifacts.values()]} />}
         {!readOnly && shot.status === 'recover' && taskId && <button className="ui-btn ui-btn--sm" disabled={fetching}
           onClick={() => void refresh({ task_id: taskId })}>取回原视频</button>}
         {!readOnly && shot.check === 'unavailable' && artifactId && <button className="ui-btn ui-btn--sm" disabled={fetching}

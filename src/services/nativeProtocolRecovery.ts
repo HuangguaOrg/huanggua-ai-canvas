@@ -1,5 +1,6 @@
 /** 恢复按原回执摘要选择协议；渠道模板更新不能替换原查询或取件合同。 */
 import type { ModelExecutionProfile, NormalizedModelExecutionProtocol } from '../types/aiTypes';
+import { LEGACY_CANVAS_VIDEO_PROTOCOL, ROUTED_CANVAS_VIDEO_PROTOCOL } from './huangguaCanvasVideoProtocols';
 import { resolveModelExecutionProfile } from './ai/modelProtocol';
 import { getRelayonVideoRecoveryProfiles } from './ai/providers/relayonModelManifest';
 import { nativeProtocolTaskDigest, nativeProtocolQueryDigest } from './nativeModelProtocolTask';
@@ -17,6 +18,7 @@ interface NativeRecoveryProtocolOptions {
   /** 剪辑原账本使用纯协议摘要，普通媒体账本包含型号身份。 */
   digestKind?: 'model' | 'protocol';
   requireFullDigest?: boolean;
+  canvasVideo?: boolean;
 }
 
 export async function resolveNativeRecoveryProtocol(
@@ -31,6 +33,7 @@ export async function resolveNativeRecoveryProtocol(
       return protocol ? [protocol] : [];
     } catch { return []; }
   });
+  if (options.canvasVideo) candidates.push(LEGACY_CANVAS_VIDEO_PROTOCOL, ROUTED_CANVAS_VIDEO_PROTOCOL);
   // 先遍历全部完整摘要，避免新旧协议查询摘要相同时误选新合同。
   for (const protocol of candidates) {
     const actual = options.digestKind === 'protocol'

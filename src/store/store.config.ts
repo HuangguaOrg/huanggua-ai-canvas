@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Config slice — API provider configuration (keys, URLs) persistence
  */
 import type { StateCreator } from 'zustand';
@@ -295,6 +295,7 @@ function sanitizeGeneralModel(
     contextWindow: model.contextWindow,
     description: model.description,
     inputModalities: model.inputModalities,
+    ...(model.canvasRoute && /^huanggua-account-(?:image|video)$/.test(providerConfigId) ? { canvasRoute: model.canvasRoute } : {}),
     providerConfigId,
     executionProfile: model.executionProfile,
     imageReferenceRequestMode: model.imageReferenceRequestMode,

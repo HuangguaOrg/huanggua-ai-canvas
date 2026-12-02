@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import StudioVideoSchedule from '../../src/components/studio/StudioVideoSchedule';
+import StudioVideoTaskProgress from '../../src/components/studio/StudioVideoTaskProgress';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type { StudioScheduleProps } from '../../src/components/studio/studioVideoScheduleModel';
-import type { StudioEpisode, StudioVideoIntent } from '../../src/types/studio';
+import type { StudioEpisode, StudioProductionTask, StudioVideoIntent } from '../../src/types/studio';
 
 const episode: StudioEpisode = { id: 'e', name: 'EP1', script: '', agentBrief: '', shots: [] };
 const store = {
-  studioEpoch: 0, studioExecutions: { 'p/e': { sessionId: 'original', videoEstimateOnly: true } },
+  studioEpoch: 0, studioExecutions: { 'p/e': { sessionId: 'original', videoEstimateOnly: true, tasks: [] as StudioProductionTask[] } },
   studioDraft: { projects: [{ id: 'p', episodes: [episode] }] }, studioVideoModelsByMode: { storyboard: ['h3', 'other'] },
   studioVideoSpecs: { h3: { default_resolution: '768p' } }, studioModelDirectory: {},
 };
@@ -21,7 +23,23 @@ describe('确认按钮只使用当前选择的预估', () => {
   beforeEach(() => {
     delete episode.models; delete episode.nativeVideoResolution;
     store.studioEpoch = 1; store.studioExecutions['p/e'].sessionId = 'original';
+    store.studioExecutions['p/e'].tasks = [];
     store.studioVideoSpecs.h3.default_resolution = '768p';
+  });
+  it('Agent 接单后，整集入口和同镜入口只展示原任务进度', () => {
+    const execution = store.studioExecutions['p/e'];
+    execution.tasks = [{ task_id: 'order-A', resource_id: 'A', task_type: 'video', status: 'queued', wait_reason: 'accepted' },
+      { task_id: 'image-B', resource_id: 'B', task_type: 'storyboard', status: 'running' }];
+    const view = preview();
+    expect(view.type).toBe(StudioVideoTaskProgress);
+    expect(preview({ ids: ['A'], force: true }).type).toBe(StudioVideoTaskProgress);
+    const html = renderToStaticMarkup(view);
+    expect(html).toContain('跟进原任务');
+    expect(html).toContain('正在生成');
+    expect(html).not.toContain('确认费用并生成');
+    expect(preview({ ids: ['B'] }).type).not.toBe(StudioVideoTaskProgress);
+    execution.tasks[0].status = 'succeeded';
+    expect(preview({ ids: ['A'], force: true }).type).not.toBe(StudioVideoTaskProgress);
   });
   it('模型、平台默认分辨率和手动锁定分辨率变化会替换原确认组件', () => {
     const keys = [preview().key];

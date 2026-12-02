@@ -58,6 +58,7 @@ interface RunConfiguredModelProtocolOptions {
   signal?: AbortSignal;
   /** 图片单作业固定候选数量；只影响交付恢复，不写进请求变量 n。 */
   expectedImageOutputs?: number;
+  checkAccount?: () => void;
   beforeSubmit?: () => void | Promise<void>;
 }
 
@@ -457,13 +458,14 @@ export async function runConfiguredModelProtocol(
   try {
     signal?.throwIfAborted();
     const submitOptions = { apiKey: provider.apiKey || '', baseUrl, protocol, variables: options.variables, signal, validateResponse,
-      ...(usesVolcengineTos ? { sensitive: true } : {}),
+      ...(usesVolcengineTos || options.checkAccount ? { sensitive: true } : {}),
       ...(usesRelayonProtocol ? { normalizeSubmitResponse: normalizeRelayonVideoSubmitResponse } : {}),
       ...(nativeOperation && protocol.mode === 'async' ? { captureRecoveryContext: (payload: unknown) => captureNativeProtocolContext(protocol, payload, options.variables, [provider.apiKey || '']) } : {}),
       ...(getProviderPolicy(catalogId).submitIdempotency ? { idempotencyKey: crypto.randomUUID() } : {}),
     };
     // 在记录“提交中”之前完成本地构建校验，避免将输入错误误称为提交状态未知。
     buildModelProtocolRequest(submitOptions);
+    options.checkAccount?.();
     if (nativeOperation) {
       if (protocol.mode === 'async') nativeProtocolQueryPaths(protocol);
       const scheme = 'media-input-v3' as const;
@@ -491,6 +493,7 @@ export async function runConfiguredModelProtocol(
       await assertNativeVideoSubmissionInput(nativeTask, nativeContext!);
       const finalConfig = useAppStore.getState().config;
       if (finalConfig.providers[options.model.providerConfigId] !== storedProvider || hydrateHuangguaProviders(finalConfig.providers)[options.model.providerConfigId]?.apiKey !== provider.apiKey || sourceModel && finalConfig.generalModels?.find((model) => model.id === options.model.id) !== sourceModel) throw new Error('原模型配置已变化');
+      options.checkAccount?.();
       signal?.throwIfAborted(); nativePreparation.assertCurrent(); nativeSent = true; nativePreparation.release();
     } else if ((protocol.mode === 'async' || usesMinimaxProtocol && options.category === 'audio') && options.nodeId && projectId) {
       receipt = savePendingTask({ nodeId: options.nodeId, projectId,
@@ -541,7 +544,7 @@ export async function runConfiguredModelProtocol(
     }
     if (!submitted.poll || !submitted.taskId) throw new Error('异步调用协议未返回轮询配置');
     const poll = { ...submitted.poll, maxDurationMs: submitted.poll.maxDurationMs ?? MEDIA_POLL_MAX_DURATION_MS,
-      ...(usesVolcengineTos ? { sensitive: true } : {}),
+      ...(usesVolcengineTos || options.checkAccount ? { sensitive: true } : {}),
       ...(catalogId === 'relayonapi' && options.category === 'video'
         && usesRelayonModelProtocol(options.model.modelId, options.model.executionProfile)
         ? { resultUrlFallbackPaths: [...new Set(RELAYON_VIDEO_RESULT_URL_PATHS)] } : {}),
@@ -560,7 +563,7 @@ export async function runConfiguredModelProtocol(
       signal,
       baseUrl,
       validateResponse ? assertMinimaxQueryResponse : undefined,
-      usesVolcengineTos,
+      poll.sensitive,
     );
     assertModelProtocolResult(options.category, result);
     if (!result.urls) throw new Error('媒体模型任务完成但未返回结果 URL');

@@ -40,6 +40,7 @@ import { executeModelProtocol, modelProtocolUsesVariable, resolveModelExecutionP
 import { assertConfiguredImageReferences, assertModelCapabilityProtocol, resolveConfiguredImageParameters, resolveConfiguredImageBackground, resolveConfiguredImageQuality } from './modelCapabilityValidation';
 import { getProviderDefinition, resolveCccGeminiImageExecutionProfile } from './providerCatalogService';
 import { resolveBuiltInImageRequestContract, validateBuiltInImageResponse } from './imageRequestContracts';
+import { assertCanvasModelAccess, isHuangguaManagedProvider } from '../huangguaManagedCredentials';
 import { buildGoogleImageParts, resolveImageTemplateDimensions } from './imageModelTemplates';
 import { assertToapisImageInput, resolveToapisImageModelContract, toapisImageReferences } from './providers/toapisModelManifest';
 import { assertLibapiImageInput, libapiImageExecutionProfile, libapiImageVariables, usesLibapiModelProtocol } from './providers/libapiModelManifest';
@@ -268,6 +269,7 @@ export async function generateImagesBatch(
 
   const generalModel = provider === 'general' ? resolveGeneralModel(model) : undefined;
   if (provider === 'general' && !generalModel) {
+    if (model.replace(/^general\//, '').startsWith('huanggua-account-image/')) throw new Error('原图片型号已下架或当前账号未获授权，请重新选择模型。');
     throw new Error('未找到该通用模型配置\n请在「设置 → API Key」中检查');
   }
   const state = useAppStore.getState();
@@ -282,6 +284,9 @@ export async function generateImagesBatch(
   const submissionProjectId = state.currentProjectId;
   const connectionId = generalModel?.providerConfigId ?? provider;
   const providerConfig = config.providers[connectionId];
+  const canvasManaged = !params.workflowId && isHuangguaManagedProvider(connectionId, providerConfig);
+  const canvasRoute = canvasManaged ? generalModel?.canvasRoute : undefined;
+  if (canvasManaged && !providerConfig?.apiKey) throw new Error('图片分组暂不可用，请刷新模型列表。');
   const modelName = generalModel?.modelId ?? extractModelName(model, provider);
   const providerDefinition = getProviderDefinition(connectionId, providerConfig);
   const isLibapi = !params.workflowId && providerDefinition?.id === 'libapi';
@@ -315,7 +320,7 @@ export async function generateImagesBatch(
     id: modelName, modelId: modelName, name: selectedModel?.name ?? catalogModel?.name ?? modelName,
     category: 'image', providerConfigId: connectionId,
   } : undefined);
-  const parameterCapability = params.workflowId ? undefined : resolveImageExecutionCapability(model, provider, config);
+  const parameterCapability = params.workflowId ? undefined : resolveImageExecutionCapability(model, provider, config, params.imageSize);
   const imageQuality = resolveConfiguredImageQuality(parameterCapability, params.imageQuality);
   const imageBackground = resolveConfiguredImageBackground(parameterCapability, params.imageBackground);
   if (!params.workflowId && provider === 'dreamina' && params.aspectRatio !== undefined
@@ -596,7 +601,7 @@ export async function generateImagesBatch(
     const hasExplicitStandardRequestMode = allImageUrls.length > 0
       && imageReferenceRequestMode !== undefined
       && usesStandardImageRequest;
-    if (!hasExplicitStandardRequestMode && !characterWorkbench) {
+    if (!canvasRoute && !hasExplicitStandardRequestMode && !characterWorkbench) {
       const variables = {
         model: gm.modelId,
         prompt,
@@ -655,6 +660,11 @@ export async function generateImagesBatch(
         apiKey: connection.apiKey,
         baseUrl: connection.baseUrl,
         modelName: gm.modelId,
+        ...(canvasManaged ? { checkAccount: () => assertCanvasModelAccess(useAppStore.getState().config, gm, providerConfig.apiKey) } : {}),
+        ...(canvasRoute ? { routeSpec: {
+          resolution: params.imageSize || configuredCapability?.defaultResolution ? imageSize : undefined,
+          ratio: params.aspectRatio || configuredCapability?.defaultRatio ? aspectRatio : undefined,
+        } } : {}),
         prompt,
         dimensions,
         imageQuality,

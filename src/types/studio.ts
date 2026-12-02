@@ -86,6 +86,7 @@ export interface StudioProductionTask {
 }
 export interface StudioBatchShot {
   id: string; status: string; taskId?: string; version?: number; artifactId?: string;
+  restoreCategory?: 'videos' | 'reference_videos';
   reason?: string; code?: string; waitReason?: string; queuePosition?: number; check?: string;
 }
 export interface StudioVideoBatch {

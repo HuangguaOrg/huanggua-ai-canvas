@@ -3,11 +3,30 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from runtime.studio.windows_compat import extended_path, install_resume_paths, install_download_paths
+from unittest.mock import patch
+from runtime.studio.windows_compat import extended_path, install_resume_paths, install_download_paths, _retry_atomic_write
 
 
 @unittest.skipUnless(os.name == "nt", "Windows resume regression")
 class ResumePathsTest(unittest.IsolatedAsyncioTestCase):
+    def test_json_replace_and_rollback_retry_while_reader_holds_project_open(self):
+        import sys
+        sys.path.insert(0, os.environ['HUANGGUA_STUDIO_ENGINE'])
+        from lib.infra.json_io import atomic_write_json, atomic_write_bytes
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'project.json'
+            original = b'{"before":true}'
+            path.write_bytes(original)
+            for writer, payload in ((atomic_write_json, {'after': True}), (atomic_write_bytes, original)):
+                with path.open('rb') as reader, patch('runtime.studio.windows_compat.time.sleep',
+                                                      side_effect=lambda _: reader.close()) as waited:
+                    _retry_atomic_write(writer)(path, payload)
+                waited.assert_called_once()
+                if writer is atomic_write_json:
+                    self.assertEqual(json.loads(path.read_bytes()), payload)
+            self.assertEqual(path.read_bytes(), original)
+
     async def test_long_video_checkpoint_and_resume(self):
         import sys
         sys.path.insert(0, os.environ['HUANGGUA_STUDIO_ENGINE'])

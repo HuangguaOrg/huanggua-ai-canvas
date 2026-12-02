@@ -10,6 +10,37 @@ FUNDING_CODES = {
 }
 
 
+def archived_after_save_error(task, job_id):
+    """Report only the immutable paid snapshot belonging to this execution."""
+    from lib.artifacts.version_manager import VersionManager, verify_version_snapshot
+    from lib.backends.huanggua_submission import RECEIPT_PREFIX, read_submission
+    from lib.project.project_manager import get_project_manager
+    from server.services.currency.video_artifact_currency import paid_video_history_result
+
+    if not job_id or job_id.startswith(RECEIPT_PREFIX):
+        journal = read_submission(task['task_id']) or {}
+        if job_id and job_id[len(RECEIPT_PREFIX):] not in (journal.get('key'), *(journal.get('sealed_attempts') or [])):
+            return None
+        job_id = (journal.get('response') or {}).get('id')
+    if not job_id:
+        return None
+    kind = 'reference_videos' if task['task_type'] == 'reference_video' else 'videos'
+    shot = task['resource_id']
+    root = get_project_manager().get_project_path(task['project_name'])
+    manager = VersionManager(root)
+    for record in reversed(manager.get_versions(kind, shot)['versions']):
+        if (record.get('execution_task_id') != task['task_id'] or not record.get('content_digest')
+                or record.get('huanggua_job_id') != job_id):
+            continue
+        path = manager.resolve_snapshot_path(root, kind, record['file'])
+        verify_version_snapshot(kind, shot, record, path)
+        result = paid_video_history_result(versions=manager, resource_type=kind, resource_id=shot,
+                                          version=record['version'], video_uri=None)
+        result['local_save_digest'] = record['content_digest']
+        return result
+    return None
+
+
 def remember_batch(consent, result):
     tasks = result.get('task_ids_by_unit') or {}
     failures = {f['unit_id'] for f in result.get('enqueue_failures', [])}
@@ -100,14 +131,14 @@ def _resolve_files(root, records, files):
             continue
         snapshot = version_snapshot(root, manager, kind, shot, version)
         if snapshot:
-            path, _ = snapshot
+            path, record = snapshot
             item = files.get(path.relative_to(root).as_posix())
-            if item and item['kind'] == 'video':
-                resolved[(kind, shot, version)] = (path, item['id'])
+            if item and item['kind'] == 'video' and record.get('content_digest', item['id']) == item['id']:
+                resolved[(kind, shot, version)] = (path, item['id'], record.get('is_current'))
     return resolved
 
 
-async def batch_cards(binding, owner, session_id, name, root, files, checks, *, request_id=None):
+async def batch_cards(binding, owner, session_id, name, root, files, checks, *, request_id=None, bound=None):
     from lib.backends.backend_runtime import summarize_provider_reason
     from lib.backends.huanggua_submission import read_submission
     from lib.db.base import DEFAULT_USER_ID
@@ -144,6 +175,9 @@ async def batch_cards(binding, owner, session_id, name, root, files, checks, *, 
                     data = json.loads(task['result_json'] or '{}') or {}
                     shot['version'] = data.get('version') if isinstance(data, dict) else None
                     shot['resourceType'] = 'videos' if task['task_type'] == 'video' else 'reference_videos'
+                    if isinstance(data, dict) and data.get('local_save_digest'):
+                        shot['waitReason'] = 'local_save_pending'
+                        shot['restoreCategory'] = shot['resourceType']
                 elif task['wait_reason'] == 'accepted' or task['status'] == 'failed':
                     try:
                         journal = await asyncio.to_thread(read_submission, task['task_id']) or {}
@@ -176,8 +210,12 @@ async def batch_cards(binding, owner, session_id, name, root, files, checks, *, 
         for key, shots in versions.items():
             for shot in shots:
                 if key in resolved:
-                    path, digest = resolved[key]
+                    path, digest, current = resolved[key]
                     shot.update(artifactId=digest, check=checks.status(root, path, digest))
+                    clip = (bound or {}).get(shot['id'])
+                    if current and files.get(clip, {}).get('id') == digest and shot.get('waitReason') == 'local_save_pending':
+                        shot.pop('waitReason')
+                        shot.pop('restoreCategory', None)
     return cards
 
 

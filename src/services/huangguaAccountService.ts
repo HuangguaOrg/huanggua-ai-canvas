@@ -1,4 +1,5 @@
 /** Direct Huanggua login over HTTPS. Passwords and dashboard tokens are never persisted. */
+import type { CanvasMediaKind, CanvasRouteModel } from '../types/huangguaCanvas';
 import { corsSafeFetch } from './ai/httpTransport';
 import { isTauriEnv } from './fs/core';
 import { deleteAppSecret, readAppSecret, writeAppSecret } from './providerSecretService';
@@ -149,11 +150,15 @@ export async function readHuangguaAccount(session: string): Promise<HuangguaAcco
   }
   if (data.expires_at <= Date.now() / 1000) throw new HuangguaAuthError('invalid_session');
   const connections: HuangguaModelGrant[] = [];
+  const mediaStatus: HuangguaAccountSnapshot['mediaStatus'] = {};
   if (!record(data.services)) throw new HuangguaAuthError('invalid_response');
   for (const category of ['text', 'image', 'video'] as const) {
     const service = data.services[category];
     if (!record(service)) throw new HuangguaAuthError('invalid_response');
-    if (service.status !== 'connected') continue;
+    if (service.status !== 'connected') {
+      if (category !== 'text') mediaStatus[category] = service.status === 'revoked' ? 'revoked' : 'unavailable';
+      continue;
+    }
     if (service.base_url !== HUANGGUA_ORIGIN || typeof service.api_key !== 'string'
       || !Array.isArray(service.models)
       || service.models.length > 5000 || service.models.some((m) => typeof m !== 'string' || !m.trim() || m.length > 300)) {
@@ -167,7 +172,7 @@ export async function readHuangguaAccount(session: string): Promise<HuangguaAcco
     connections.push({ category, apiKey: service.api_key, models: [...new Set(service.models as string[])] });
   }
   return { account: { id: data.user.id, name: data.user.name.slice(0, 100), username: data.user.username.slice(0, 100),
-    balance: data.balance.display.slice(0, 60), expiresAt: data.expires_at * 1000 }, connections };
+    balance: data.balance.display.slice(0, 60), expiresAt: data.expires_at * 1000 }, connections, ...(Object.keys(mediaStatus).length ? { mediaStatus } : {}) };
 }
 
 export async function revokeHuangguaSession(session: string): Promise<void> {
@@ -179,10 +184,15 @@ export interface HuangguaModelGrant {
   category: 'text' | 'image' | 'video';
   apiKey: string;
   models: string[];
+  routes?: Record<string, CanvasRouteModel>;
+  aliasRows?: Record<string, CanvasRouteModel>;
+  detailExpiresAt?: number;
+  partialAliases?: boolean;
 }
 export interface HuangguaAccountSnapshot {
   account: HuangguaAccount;
   connections: HuangguaModelGrant[];
+  mediaStatus?: Partial<Record<CanvasMediaKind, 'unavailable' | 'revoked'>>;
 }
 export type HuangguaLoginResult =
   | { kind: 'authenticated'; accessToken: string }

@@ -1037,6 +1037,19 @@ def wrap_task_executor(executor, account_scope=None):
         token = CURRENT_TASK.set(task)
         try:
             return await executor(task, **kwargs)
+        except (OSError, RuntimeError) as exc:
+            # formal_write_transaction can wrap the metadata error during rollback.
+            from windows_compat import ProjectFileBusy
+            cause = exc
+            while cause is not None and not isinstance(cause, ProjectFileBusy):
+                cause = cause.__cause__
+            if cause is not None and task.get('task_type') in ('video', 'reference_video'):
+                from video_batch_results import archived_after_save_error
+                saved = await asyncio.to_thread(archived_after_save_error, task,
+                                                kwargs.get('job_id') or task.get('provider_job_id'))
+                if saved:
+                    return saved
+            raise
         finally:
             CURRENT_TASK.reset(token)
 

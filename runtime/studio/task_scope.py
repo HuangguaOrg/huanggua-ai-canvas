@@ -129,7 +129,7 @@ def can_cancel_video(status, reason, receipt, authorization, owner):
     return not receipt and reason not in {'accepted', 'check_original_order', 'artifact_download_pending'}
 
 
-async def current_video_tasks(name, selection, owner):
+async def current_video_tasks(name, selection, owner, files):
     """Read one attempt per shot across the whole ledger, including pre-upgrade orders.
 
     Poll/update time belongs to each attempt's history. Only creation order can
@@ -156,7 +156,7 @@ async def current_video_tasks(name, selection, owner):
     ).subquery()
     latest = select(
         Task.task_id, Task.resource_id, Task.task_type, Task.status, Task.error_message, Task.provider_job_id,
-        Task.payload_json, getattr(Task, 'wait_reason', literal(None)).label('wait_reason'),
+        Task.payload_json, Task.result_json, getattr(Task, 'wait_reason', literal(None)).label('wait_reason'),
     ).join(attempts, Task.task_id == attempts.c.task_id).where(attempts.c.position == 1)
     async with async_session_factory() as session:
         rows = (await session.execute(latest)).mappings().all()
@@ -164,8 +164,17 @@ async def current_video_tasks(name, selection, owner):
     display = {}
     for row in rows:
         status, reason = row['status'], row['wait_reason']
-        if status == 'succeeded' and not bound[row['resource_id']]:
-            status, reason = 'failed', 'check_original_order'
+        if status == 'succeeded':
+            clip = bound[row['resource_id']]
+            try:
+                data = json.loads(row['result_json'] or '{}')
+            except (ValueError, TypeError):
+                data = None
+            digest = data.get('local_save_digest') if isinstance(data, dict) else None
+            if digest and files.get(clip, {}).get('id') != digest:
+                status, reason = 'local_save_pending', 'local_save_pending'
+            elif not clip:
+                status, reason = 'failed', 'check_original_order'
         if status == 'failed':
             error = parse_failure(row['error_message'] or '')
             if error and error[0] == 'artifact_download_failed':

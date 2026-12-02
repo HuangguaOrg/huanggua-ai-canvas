@@ -1,4 +1,5 @@
 /** 插件与批量规划共用的模型能力入口；未知模型不按名称猜测能力。 */
+import { routedVideoCapability } from '../huangguaCanvasCapabilities';
 import type { AppConfig } from '../../types';
 import type { ModelExecutionProfile, NumericInputConstraint, VideoModelCapability, VideoParameterCapabilityOverride } from '../../types/aiTypes';
 import { getApimartSeedanceCapability, type ApimartSeedanceCapability } from './apimartVideoModels';
@@ -139,7 +140,8 @@ export function resolveVideoModelCapability(
     const general = config.generalModels?.find((model) => model.id === modelId.slice('general/'.length));
     if (!general || general.category !== 'video') return undefined;
     const catalogId = resolveProviderCatalogId(general.providerConfigId, config.providers[general.providerConfigId]);
-    const capability = resolveConfiguredVideoCapability(catalogId, general.modelId, general.executionProfile, general.videoCapability);
+    const capability = general.canvasRoute ? routedVideoCapability(general.canvasRoute, resolution)
+      : resolveConfiguredVideoCapability(catalogId, general.modelId, general.executionProfile, general.videoCapability);
     return capability ? safeCapability(capability) : undefined;
   }
 
