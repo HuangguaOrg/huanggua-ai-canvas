@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   Bot,
@@ -21,6 +21,7 @@ import ChatMarkdown, { type ChatMarkdownLink } from '../chat/ChatMarkdown';
 import { StudioChatImagePreview, StudioChatMedia } from './StudioChatMedia';
 import { resolveStudioChatMedia, type StudioChatMediaSource } from './studioChatMediaSource';
 import StudioVideoSchedule from './StudioVideoSchedule';
+import StudioVideoBatchCard, { type StudioBatchNavigation } from './StudioVideoBatchCard';
 import StudioTaskModelSettings from './StudioTaskModelSettings';
 import { studioModelKinds, studioTargets, taskModel } from '../../services/studioTaskModels';
 import StudioSessions, { StudioSessionHeaderActions } from './StudioSessions';
@@ -47,11 +48,13 @@ export default function StudioAgentPanel({
   episode,
   isOpen,
   onClose,
+  onNavigate,
 }: {
   project: StudioProject;
   episode: StudioEpisode;
   isOpen: boolean;
   onClose: () => void;
+  onNavigate: StudioBatchNavigation;
 }) {
   const t = useT();
   const state = useAppStore(
@@ -176,7 +179,42 @@ export default function StudioAgentPanel({
     [entries, state.execution?.draft, running],
   );
 
-  const latestKey = JSON.stringify([turns.length, turns.at(-1), running]);
+  const batchFiles = useMemo(() => new Map(artifacts?.map(file => [file.id, file])), [artifacts]);
+  const pending = state.execution?.pendingVideo;
+  const readOnly = !!state.execution?.supersededBy;
+  const batches = state.execution?.videoBatches ?? [];
+  const turnKeys = new Map<string, string>();
+  for (const [index, turn] of turns.entries()) {
+    const reply = turns[index + 1];
+    turnKeys.set(turn.key, turn.kind === 'user' && reply?.kind === 'assistant' ? reply.key : turn.key);
+    if (turn.kind === 'assistant') for (const id of turn.entryIds ?? []) turnKeys.set(id, turn.key);
+  }
+  const inChat = (item: { sessionId?: string | null; anchorEntryId?: string }) =>
+    !!sessionId && item.sessionId === sessionId && !!item.anchorEntryId && turnKeys.has(item.anchorEntryId);
+  const batchCard = (batch: (typeof batches)[number]) =>
+    <StudioVideoBatchCard key={batch.requestId} batch={batch} scope={scope} artifacts={batchFiles}
+      reference={project.generationMode === 'reference_video'} onNavigate={onNavigate} readOnly={readOnly} />;
+  const looseBatches = batches.filter(b => (!b.sessionId || b.sessionId === sessionId) && !inChat(b));
+  const estimatePending = pending && pending.billing_mode === 'estimate_only' && !batches.some(b => b.requestId === pending.request_id) && !readOnly ? pending : undefined;
+  const loosePending = estimatePending && (!estimatePending.sessionId || estimatePending.sessionId === sessionId) && !inChat(estimatePending);
+  const anchoredBatches = new Map<string, typeof batches>();
+  for (const batch of batches) {
+    const key = batch.anchorEntryId && turnKeys.get(batch.anchorEntryId);
+    if (!key || !sessionId || batch.sessionId !== sessionId) continue;
+    const row = anchoredBatches.get(key);
+    if (row) row.push(batch);
+    else anchoredBatches.set(key, [batch]);
+  }
+  const outcomeKey = [...anchoredBatches.values()].flat().map(b =>
+    [b.requestId, ...b.shots.filter(s => s.status === 'failed' || !!(s.artifactId && batchFiles.get(s.artifactId)?.imported)).map(s => s.id)].join('/')).join('|');
+  const [readingHistory, setReadingHistory] = useState<{ sessionId?: string | null; outcomeKey: string }>();
+  const pendingCard = estimatePending && <StudioVideoSchedule key={estimatePending.request_id} scope={scope} pending={estimatePending}
+    label={estimatePending.resumeConfirmed ? '继续原批次' : '生成所选镜头'} />;
+  const addBatchCards = (anchor: string) => <>
+    {anchoredBatches.get(anchor)?.map(batchCard)}
+    {estimatePending && inChat(estimatePending) && turnKeys.get(estimatePending.anchorEntryId!) === anchor && pendingCard}
+  </>;
+  const latestKey = JSON.stringify([turns.length, turns.at(-1), running, batches.map(b => [b.requestId, b.shots.map(s => [s.status,s.artifactId])]), estimatePending?.request_id]);
   useLayoutEffect(() => {
     if (isOpen && flow.current && following.current) {
       flow.current.scrollTop = flow.current.scrollHeight;
@@ -268,7 +306,10 @@ export default function StudioAgentPanel({
         onScroll={() => {
           const el = flow.current;
           if (isOpen && el) {
-            following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            const nearEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            if (!nearEnd && following.current) setReadingHistory({ sessionId, outcomeKey });
+            if (nearEnd && !following.current) setReadingHistory(undefined);
+            following.current = nearEnd;
           }
         }}
       >
@@ -335,7 +376,7 @@ export default function StudioAgentPanel({
               );
             }
             return (
-              <article key={turn.key} className="group flex flex-col items-end gap-1">
+              <Fragment key={turn.key}><article className="group flex flex-col items-end gap-1">
                 <div className="studio-user-bubble space-y-2 text-xs leading-6">
                   {turn.images.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
@@ -361,17 +402,18 @@ export default function StudioAgentPanel({
                     <span>从此处改写</span>
                   </button>
                 )}
-              </article>
+              </article>{addBatchCards(turn.key)}</Fragment>
             );
           }
 
           const showStandaloneThinking =
             turn.isActivelyWorking &&
+            !(estimatePending?.anchorEntryId && turnKeys.get(estimatePending.anchorEntryId) === turn.key) &&
             turn.actionSteps.length === 0 &&
             !turn.blocks.some(b => b.type === 'text' && b.isDraft);
 
           return (
-            <article key={turn.key} className="space-y-2 pr-1 text-xs">
+            <Fragment key={turn.key}><article className="space-y-2 pr-1 text-xs">
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-canvas-text-muted">
                 <Bot size={12} className="text-[var(--brand-light)]" />
                 <span>{t('黄瓜 AI')}</span>
@@ -408,17 +450,23 @@ export default function StudioAgentPanel({
                   <span>{turn.plumbingHint ? `正在${turn.plumbingHint}…` : '正在分析与规划…'}</span>
                 </div>
               )}
-            </article>
+            </article>{addBatchCards(turn.key)}</Fragment>
           );
         })}
       </div>
 
-      {state.execution?.pendingVideo && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-canvas-border px-3 py-2 text-xs">
-        <span>{state.execution.pendingVideo.resumeConfirmed ? '上次已确认的分镜批次' : state.execution.pendingVideo.kind === 'budget_amendment' ? '有镜头等待确认费用' : '分镜待核对'}</span>
-        <StudioVideoSchedule key={state.execution.pendingVideo.request_id} scope={scope} pending={state.execution.pendingVideo}
-          label={state.execution.pendingVideo.resumeConfirmed ? '继续原批次' : '核对分镜与费用'} />
+      {readingHistory && readingHistory.sessionId === sessionId && outcomeKey && outcomeKey !== readingHistory.outcomeKey &&
+        <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm self-end" onClick={() => {
+          const cards = flow.current?.querySelectorAll('[data-studio-batch]');
+          cards?.[cards.length - 1]?.scrollIntoView({ block: 'nearest' });
+          setReadingHistory(undefined);
+        }}>有新结果</button>}
+      {pending && pending.billing_mode !== 'estimate_only' && !readOnly && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-canvas-border px-3 py-2 text-xs">
+        <span>{pending.resumeConfirmed ? '上次已确认的分镜批次' : pending.kind === 'budget_amendment' ? '有镜头等待确认费用' : '分镜待核对'}</span>
+        <StudioVideoSchedule key={pending.request_id} scope={scope} pending={pending}
+          label={pending.resumeConfirmed ? '继续原批次' : '核对分镜与费用'} />
       </div>}
-      {tasks.length > 0 && (
+      {(tasks.length > 0 || looseBatches.length > 0 || loosePending) && (
         <details className="shrink-0 border-t border-canvas-border text-xs">
           <summary className="flex cursor-pointer select-none items-center gap-2 px-3.5 py-2 text-[11px] text-canvas-text-secondary hover:bg-canvas-hover/50">
             <ChevronDown size={12} className="shrink-0" />
@@ -432,10 +480,12 @@ export default function StudioAgentPanel({
                   </span>
                 </>
               )}
-              <span>{showVideoLabel && t('镜头视频') + ' '}{succeededTasksCount}/{total} {t('已完成')}</span>
+              <span>{total ? `${showVideoLabel ? t('镜头视频') + ' ' : ''}${succeededTasksCount}/${total} ${t('已完成')}` : loosePending ? '待生成' : '批次记录'}</span>
             </span>
           </summary>
           <div className="ui-scroll max-h-36 space-y-1.5 overflow-y-auto px-3.5 pb-2.5">
+            {loosePending && pendingCard}
+            {looseBatches.map(batchCard)}
             {tasks.map(task => (
               <div
                 className="flex items-center gap-2 rounded-md border border-canvas-border bg-canvas-card/40 px-2.5 py-1.5 text-[11px]"

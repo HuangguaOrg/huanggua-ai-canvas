@@ -16,8 +16,10 @@ import secrets
 import socket
 import sys
 import time
+from urllib.parse import urlencode
 from windows_compat import install_resume_paths, install_render_paths, install_download_paths
 from creative_profile import prepare_profile
+from video_batch_results import VideoBatchChecks, batch_cards, retry_batch_media
 
 install_resume_paths()
 
@@ -96,9 +98,11 @@ engine_app.create_generation_worker = lambda: AccountBoundGenerationWorker(
     executor=wrap_task_executor(engine_app.execute_generation_task, lambda: video_account_scope),
     resume_executor=wrap_task_executor(engine_app.execute_resume_video_task, lambda: video_account_scope))
 account_lock = asyncio.Lock()
+batch_checks = VideoBatchChecks()
 video_confirmation_proof = secrets.token_urlsafe(32)
-video_quota_per_usd = None
+video_budget_display = None
 video_admission_supported = None
+video_estimate_only = False
 video_account_scope = None
 try:
     from server.services.admission.video_schedule_authorization import install_video_batch_approver
@@ -112,8 +116,10 @@ async def confirm_video_budget(name, batch_id, approval):
     async with httpx.AsyncClient(timeout=20, trust_env=False) as remote:
         return await video_admission.confirm(remote, session, name, batch_id, approval)
 
+engine_estimate_only = False
 if install_video_batch_approver:
-    from server.services.admission.shot_scheduling import install_desktop_shot_validator
+    from server.services.admission.shot_scheduling import VideoScheduleRequest, install_desktop_shot_validator
+    engine_estimate_only = "billing_mode" in VideoScheduleRequest.model_fields
     from workspace_api import validate_desktop_shot
 
     install_video_batch_approver(confirm_video_budget, desktop_proof=video_confirmation_proof,
@@ -179,7 +185,7 @@ async def checked(client, method, path, payload=None):
 
 async def connect_account(*, force=False, selected=None):
     global account_checked, account_fingerprint, models, model_refs, image_display
-    global image_directory_owner, image_directory_unavailable, video_admission_supported, video_quota_per_usd, video_account_scope
+    global image_directory_owner, image_directory_unavailable, video_admission_supported, video_budget_display, video_account_scope, video_estimate_only
     async with account_lock:
         if not force and time.monotonic() - account_checked < 40:
             return
@@ -206,7 +212,7 @@ async def connect_account(*, force=False, selected=None):
                 raise ValueError("studio_account_invalid_response")
             video = services.get("video") or {}
             entries = {}
-            admission, quota_per_usd = False, None
+            admission, budget_display, estimate_only = False, None, False
             next_video_scope = None
             if video.get("status") == "connected":
                 allowed = video.get("models")
@@ -220,9 +226,10 @@ async def connect_account(*, force=False, selected=None):
                 async with httpx.AsyncClient(timeout=12, trust_env=False) as remote:
                     entries = await video_specs.fetch(remote, video, selected)
                     if install_video_batch_approver:
-                        admission = await video_admission.negotiate(remote, video)
+                        admission, estimate_only = await video_admission.capabilities(remote, video)
+                        estimate_only = estimate_only and engine_estimate_only
                         if admission:
-                            quota_per_usd = await video_admission.quota_units(remote)
+                            budget_display = await video_admission.budget_display(remote)
                 video_specs.describe_legacy(entries, json.loads((ROOT / "huanggua-models.json").read_text(encoding="utf-8"))["models"])
                 services = {**services, "video": {**video, "catalog": entries, "video_admission_v1": admission is True}}
             else:
@@ -253,7 +260,7 @@ async def connect_account(*, force=False, selected=None):
                 await configure_models(services)
                 account_fingerprint = fingerprint
             video_specs.catalog = entries
-            video_admission_supported, video_quota_per_usd = admission, quota_per_usd
+            video_admission_supported, video_budget_display, video_estimate_only = admission, budget_display, estimate_only
             video_account_scope = next_video_scope
             image_display = image_rows
             image_directory_owner, image_directory_unavailable = next_image_owner, image_unavailable
@@ -264,7 +271,7 @@ async def connect_account(*, force=False, selected=None):
             account_checked = 0
             secret_values.clear()
             video_specs.catalog = {}
-            video_admission_supported, video_quota_per_usd = None, None
+            video_admission_supported, video_budget_display, video_estimate_only = None, None, False
             video_account_scope = None
             image_display = {}
             image_directory_owner, image_directory_unavailable = None, False
@@ -530,6 +537,16 @@ async def desktop_operation(operation: str, request: Request):
                     if not displayed.get('attachments') and is_synthetic_user_text(displayed.get('text', '')):
                         raise ValueError('studio_invalid_request')
                     return displayed
+                if body.get('action') in ('video_batch_recover', 'video_batch_recheck'):
+                    if not video_account_scope:
+                        raise ValueError('studio_login_required')
+                    action = body['action']
+                    files = {}
+                    if action == 'video_batch_recheck':
+                        files = {a['name']: a for a in await asyncio.to_thread(artifacts, name)}
+                    async with local_client() as client:
+                        return await retry_batch_media(action, body.get('data'), read_binding(body['_binding']),
+                            video_account_scope, name, DataRootLayout.current().projects_dir / name, files, batch_checks, client)
                 if body.get('action') == 'video_schedule_plan':
                     return await plan_video_shots(name, body)
                 if body.get('action') in SCHEDULE_ACTIONS:
@@ -538,11 +555,34 @@ async def desktop_operation(operation: str, request: Request):
                     if install_video_batch_approver is not None and video_admission_supported is True:
                         from lib.project.project_manager import get_project_manager
                         from lib.infra.async_thread import run_sync_transaction
-                        await run_sync_transaction(enable_project_video_schedule, get_project_manager(), name)
+                        await run_sync_transaction(enable_project_video_schedule, get_project_manager(), name, video_estimate_only)
                     async with local_client() as client:
+                        async def origin_for(request_id):
+                            current = read_binding(body['_binding'])
+                            pending = await pending_video(client, name, body['_episode'], current.get('session_id'))
+                            if not pending or pending.get('request_id') != request_id:
+                                pending = (current.get('videoDrafts') or {}).get(video_account_scope)
+                                if not pending or pending.get('request_id') != request_id:
+                                    pending = None
+                            session = pending.get('origin_session_id') if pending else current.get('session_id')
+                            if not session:
+                                return {'sessionId': None}
+                            if session != current.get('session_id'):
+                                raise ValueError('studio_invalid_session')
+                            service = get_assistant_service()
+                            meta = await service.get_session(session)
+                            if not meta or meta.project_name != name or meta.superseded_by:
+                                raise ValueError('studio_invalid_session')
+                            origin = video_origin(session, pending)
+                            if not origin.get('anchorEntryId') and pending and pending.get('origin_client_key'):
+                                entry = await service.event_log_store.find_by_client_key(session, pending['origin_client_key'])
+                                if entry:
+                                    origin['anchorEntryId'] = entry.get('uuid')
+                            return origin
+
                         return await review_video_schedule(name, body, client, connect_account, ensure_project, read_binding,
-                            write_binding, quota_per_usd=lambda: video_quota_per_usd, account_scope=lambda: video_account_scope,
-                            confirmation_proof=video_confirmation_proof)
+                            write_binding, budget_display=lambda: video_budget_display, account_scope=lambda: video_account_scope,
+                            confirmation_proof=video_confirmation_proof, estimate_only=lambda: video_estimate_only, origin_for=origin_for)
                 if body.get("action") == "initialize":
                     await connect_account()
                     await ensure_project(name, body)
@@ -575,7 +615,8 @@ async def desktop_operation(operation: str, request: Request):
             if type(limit) is not int or not 1 <= limit <= 1000:
                 raise ValueError('studio_invalid_request')
             redactions = (SESSION, TOKEN, *secret_values.values())
-            clean_entries = normalize_session_entries(result.get("entries", []), redactions)
+            source_entries = result.get("entries", [])
+            clean_entries = normalize_session_entries(source_entries, redactions)
             result['hasOlder'] = len(clean_entries) > limit
             result["entries"] = clean_entries[-limit:]
             draft = result.get("draft")
@@ -618,19 +659,41 @@ async def desktop_operation(operation: str, request: Request):
             script = selection.script
             scheduling = use_video_scheduler(install_video_batch_approver is not None, video_admission_supported, selection.scheduling)
             result['videoScheduling'] = scheduling
+            result['videoEstimateOnly'] = scheduling and video_estimate_only
             if scheduling and video_account_scope and script:
                 async with local_client() as client:
-                    pending = (await checked(client, 'GET', f'projects/{name}/videos/scheduling/pending')).get('pending')
+                    pending = await pending_video(client, name, body['_episode'], session_id)
                 if pending and pending.get('episode') == body['_episode']:
                     result['pendingVideo'] = {k: pending[k] for k in ('kind', 'request_id', 'ids', 'force', 'plan_revision', 'confirmed_request_durations',
                                              'expected_revision', 'max_total_units', 'actual_cost_shots', 'waiting_shots') if k in pending}
+                    pending_card = result['pendingVideo']
+                    if pending.get('billing_mode') == 'estimate_only' or (video_estimate_only and pending.get('kind') != 'budget_amendment'):
+                        pending_card['billing_mode'] = 'estimate_only'
+                        source = pending.get('origin_session_id')
+                        if source and source != session_id:
+                            del result['pendingVideo']
+                        else:
+                            pending_card.update(video_origin(source, pending))
             local_draft = (binding.get('videoDrafts') or {}).get(video_account_scope)
             if scheduling and local_draft and 'pendingVideo' not in result:
-                result['pendingVideo'] = local_draft
+                if local_draft.get('origin_session_id') in (None, session_id):
+                    result['pendingVideo'] = dict(local_draft)
+                    if local_draft.get('billing_mode') == 'estimate_only':
+                        result['pendingVideo'].update(video_origin(local_draft.get('origin_session_id'), local_draft))
             local_commit = (binding.get('videoCommits') or {}).get(video_account_scope)
             if local_commit and install_video_batch_approver is not None:
                 result['pendingVideo'] = {k: local_commit[k] for k in ('request_id', 'ids', 'force') if k in local_commit}
                 result['pendingVideo']['resumeConfirmed'] = True
+                if local_commit.get('billing_mode') == 'estimate_only':
+                    origin = local_commit.get('origin') or {'sessionId': None}
+                    if origin['sessionId'] in (None, session_id):
+                        result['pendingVideo'].update(origin, billing_mode='estimate_only')
+                    else:
+                        result.pop('pendingVideo', None)
+            if video_account_scope and binding.get('videoBatchHistory'):
+                cards = await batch_cards(binding, video_account_scope, session_id, name,
+                    DataRootLayout.current().projects_dir / name, files, batch_checks)
+                result['videoBatches'] = [c for c in cards if not result['supersededBy'] or not c.get('sessionId')]
             result['tasks'] = await current_video_tasks(name, selection, video_account_scope)
             result['tasks'].extend({k: t.get(k) for k in ('task_id', 'task_type', 'status', 'resource_id', 'progress')}
                                    for t in scoped_tasks if t.get('task_type') not in ('video', 'reference_video'))
@@ -697,6 +760,21 @@ def display_entry(entry):
     items = normalize_session_entries([entry], (SESSION, TOKEN, *secret_values.values()))
     return items[0] if items else {"uuid": entry.get("uuid"), "type": entry.get("type"), "content": []}
 
+async def pending_video(client, project, episode, session):
+    query = {'episode': episode}
+    if session:
+        query['session_id'] = session
+    response = await checked(client, 'GET', f'projects/{project}/videos/scheduling/pending?' + urlencode(query))
+    return response.get('pending')
+
+
+def video_origin(session, pending):
+    origin = {'sessionId': session}
+    if session and pending and pending.get('origin_entry_id'):
+        origin['anchorEntryId'] = pending['origin_entry_id']
+    return origin
+
+
 async def plan_video_shots(name, body):
     data = body.get('data') or {}
     request_id = data.get('request_id')
@@ -710,6 +788,8 @@ async def plan_video_shots(name, body):
         raise ValueError('studio_invalid_request')
     key = body['_binding']
     binding = read_binding(key)
+    if 'expectedSessionId' in data and data['expectedSessionId'] != binding.get('session_id'):
+        raise ValueError('studio_invalid_session')
     await connect_account()
     if not video_account_scope:
         raise ValueError('studio_login_required')
@@ -721,7 +801,19 @@ async def plan_video_shots(name, body):
     target = '、'.join(ids) if ids else '本集需要补齐的镜头'
     content = (f'请检查第 {body["_episode"]} 集 {target} 的接拍关系，使用 get_workflow_plan 和 save_video_dependency_plan 保存逐镜计划。'
                '保留我选的素材。有不明确的镜头，只问对应的问题。计划保存后我会回到费用确认，本条消息仅授权规划。')
-    return await run_episode(name, {**body, 'requestId': plan_key, 'attachments': [], 'content': content})
+    if video_estimate_only:
+        content = content.replace('费用确认', '本批估价')
+    result = await run_episode(name, {**body, 'requestId': plan_key, 'attachments': [], 'content': content})
+    session = result.get('session_id')
+    if video_estimate_only and session:
+        current = read_binding(key)
+        draft = (current.get('videoDrafts') or {}).get(video_account_scope)
+        if draft and draft.get('request_id') == request_id:
+            draft.update(billing_mode='estimate_only', origin_session_id=session,
+                         origin_entry_id=current.get('lastEntryId') if current.get('lastRequest') == plan_key else None,
+                         origin_client_key=plan_key)
+            write_binding(key, current)
+    return result
 
 
 async def run_episode(name, body):
@@ -946,6 +1038,7 @@ async def ensure_project(name, body):
         def save_video_selection(project):
             if video_admission_supported is not None:
                 project['desktop_video_admission_v1'] = video_admission_supported
+                project['desktop_video_estimate_only_v1'] = video_estimate_only
             entries = project.setdefault('desktop_episode_video', {})
             if 'image' in selected_refs:
                 project.pop('desktop_image_unavailable', None)

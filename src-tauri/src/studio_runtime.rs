@@ -348,6 +348,7 @@ fn start(app: &tauri::AppHandle) -> Result<Connection, String> {
         ("video_specs.py", include_str!("../../runtime/studio/video_specs.py")),
         ("video_admission.py", include_str!("../../runtime/studio/video_admission.py")),
         ("model_directory.py", include_str!("../../runtime/studio/model_directory.py")),
+        ("video_batch_results.py", include_str!("../../runtime/studio/video_batch_results.py")),
         ("task_scope.py", include_str!("../../runtime/studio/task_scope.py")),
         ("legacy-media-model-ids.json", include_str!("../../runtime/studio/legacy-media-model-ids.json")),
         ("shot_media.py", include_str!("../../runtime/studio/shot_media.py")),
@@ -577,9 +578,9 @@ mod tests {
         let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         writer.start_file("manifest.json", options).unwrap();
         writer.write_all(&manifest_bytes).unwrap();
-        for (index, (name, bytes)) in files.iter().enumerate() {
+        for (name, bytes) in &files {
             writer.start_file(*name, options).unwrap();
-            writer.write_all(if tamper && index == 3 { b"{\"ok\":fals}" } else { bytes }).unwrap();
+            writer.write_all(if tamper && *name == "engine/lib/data.json" { b"{\"ok\":fals}" } else { bytes }).unwrap();
         }
         writer.finish().unwrap();
         let sidecar = BundleSidecar { schema_version: 1, archive: BUNDLE_ARCHIVE.into(), sha256: sha(&fs::read(&archive_path).unwrap()),

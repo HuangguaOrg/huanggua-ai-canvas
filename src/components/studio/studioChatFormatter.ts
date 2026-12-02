@@ -29,6 +29,7 @@ export type StudioChatTurn =
   | {
       kind: 'assistant';
       key: string;
+      entryIds?: string[];
       actionSteps: StudioToolStep[];
       plumbingHint: string | null;
       blocks: StudioAssistantBlock[];
@@ -361,6 +362,7 @@ export function groupStudioChatTurns(
     }
 
     const assistantTurn = ensureAssistant(entry.uuid ?? `assistant-${i}`);
+    if (entry.uuid) (assistantTurn.entryIds ??= []).push(entry.uuid);
     const isErrorEntry = entry.subtype === 'error';
 
     for (const block of entry.content ?? []) {

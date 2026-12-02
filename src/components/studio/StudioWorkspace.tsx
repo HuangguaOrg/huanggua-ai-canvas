@@ -97,6 +97,13 @@ export default function StudioWorkspace() {
     window.addEventListener('studio-navigate-style', navigateToStyle);
     return () => window.removeEventListener('studio-navigate-style', navigateToStyle);
   }, [state]);
+  const [batchNavigation, setBatchNavigation] = useState<{ episodeId: string; shot?: string; sequence: number }>();
+  const navigateBatch = (action: 'shots' | 'delivery', shot?: string) => {
+    if (!episode) return;
+    setBatchNavigation(prev => ({ episodeId: episode.id, shot, sequence: (prev?.sequence ?? 0) + 1 }));
+    state.setStage(action); changeView('episode');
+    if (layout.compact) layout.setAgentOpen(false);
+  };
   const openEpisode = (id: string) => {
     state.selectEpisode(id);
     const hasScript = state.executions[`${project?.id}/${id}`]?.artifacts.some(a => a.name.startsWith('scripts/') && a.name.endsWith('.json'));
@@ -236,7 +243,7 @@ export default function StudioWorkspace() {
         </aside>
         {!collapsed && <StudioResizeHandle label={t('调整侧栏宽度')} value={layout.sidebarWidth} min={200} max={320} initial={256} onChange={layout.setSidebarWidth} />}
         <main className="studio-main flex min-h-0 min-w-0 flex-1 flex-col">
-          {view === 'episode' ? <StudioEpisodeView key={episode.id} project={project} episode={episode} onAsk={ask} /> : <>
+          {view === 'episode' ? <StudioEpisodeView key={episode.id + (batchNavigation?.episodeId === episode.id ? batchNavigation.sequence : 0)} initialShot={batchNavigation?.episodeId === episode.id ? batchNavigation.shot : undefined} project={project} episode={episode} onAsk={ask} /> : <>
             <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-canvas-border px-5"><h1 className="text-sm font-semibold">{t(title)}</h1>{view === 'episodes' && <button className="ui-btn ui-btn--sm" onClick={addEpisode}><Plus size={14} />{t('新建一集')}</button>}{['characters', 'scenes', 'props', 'products', 'files'].includes(view) && <div className="flex gap-2"><button className="ui-btn ui-btn--ghost ui-btn--sm" onClick={() => void pollStudioExecutions()}>{t('刷新与重试入库')}</button><button className="ui-btn ui-btn--ghost ui-btn--sm" onClick={openLibrary}><Library size={14} />{t('个人资源库')}</button></div>}</div>
             <div className="ui-scroll min-h-0 flex-1 overflow-y-auto p-6">
               {view === 'overview' && <div className="max-w-3xl space-y-6"><StudioLegacyMerge project={project} episode={episode} /><StudioProductionSetup project={project} episode={episode} /><div><h2 className="text-2xl font-semibold">{project.name}</h2><p className="mt-3 text-xs text-canvas-text-muted">{project.episodes.length} {t('集')} · {visibleArtifacts.length} {t('个本地记录与生成资源')}</p></div><section className="rounded-lg border border-canvas-border bg-canvas-surface p-5"><h3 className="text-sm font-medium">{t(project.contentMode === 'ad' ? '广告制作' : '故事内容')}</h3><p className="mt-4 whitespace-pre-wrap text-sm leading-7 text-canvas-text-secondary">{episode.script || t(project.contentMode === 'ad' ? '从广告脚本开始，继续编辑视频单元与成片。' : '从分集开始，写下你的故事。')}</p><button className="ui-btn ui-btn--sm mt-5" onClick={() => openEpisode(episode.id)}>{t(project.contentMode === 'ad' ? '打开作品' : '打开分集')}<ArrowRight size={14} /></button></section><div className="grid grid-cols-3 gap-3">{navigation.filter(item => ['characters', 'scenes', 'props', ...(project.contentMode === 'ad' ? ['products'] : [])].includes(item.id)).map(item => <button key={item.id} className="rounded-lg border border-canvas-border bg-canvas-surface p-4 text-left hover:bg-canvas-hover" onClick={() => changeView(item.id)}><item.icon size={18} className="mb-3 text-canvas-text-muted" /><span className="text-xs">{t(item.label)} · {projectInfo.data ? Object.keys(projectInfo.data.project?.[item.id] ?? {}).length : '—'}</span></button>)}</div></div>}
@@ -252,7 +259,7 @@ export default function StudioWorkspace() {
         </main>
         <div ref={agentFrame} id="studio-agent-panel" className="studio-agent-frame" hidden={!layout.agentOpen} inert={!layout.agentOpen} onKeyDown={event => { if (layout.compact && event.key === 'Escape' && !event.defaultPrevented && agentFrame.current?.contains(event.target as Node)) { event.preventDefault(); closeAgent(); } }}>
           <StudioResizeHandle label={t('调整 Agent 宽度')} value={layout.agentWidth} min={320} max={640} initial={420} reverse onChange={layout.setAgentWidth} />
-          <StudioAgentPanel key={episode.id} project={project} episode={episode} isOpen={layout.agentOpen} onClose={closeAgent} />
+          <StudioAgentPanel key={episode.id} project={project} episode={episode} isOpen={layout.agentOpen} onClose={closeAgent} onNavigate={navigateBatch} />
         </div>
       </div>}
     {dialog}

@@ -75,6 +75,7 @@ export interface StudioVideoBudget {
   code?: string; quote_quota?: number; remaining_quota?: number; additional_quota?: number; limit_quota?: number;
 }
 export interface StudioVideoIntent {
+  billing_mode?: 'estimate_only'; sessionId?: string | null; anchorEntryId?: string;
   request_id: string; supersedes_request_id?: string; ids?: string[]; force?: boolean; plan_revision?: number; resumeConfirmed?: boolean;
   kind?: 'budget_amendment'; expected_revision?: number; max_total_units?: number; actual_cost_shots?: string[];
   waiting_shots?: Array<StudioVideoBudget & {id: string; code?: string}>;
@@ -83,7 +84,16 @@ export interface StudioProductionTask {
   task_id: string; task_type: string; status: string; resource_id: string; progress?: number;
   queue_position?: number; wait_reason?: string | null; cancellable?: boolean; video_budget?: StudioVideoBudget;
 }
+export interface StudioBatchShot {
+  id: string; status: string; taskId?: string; version?: number; artifactId?: string;
+  reason?: string; code?: string; waitReason?: string; queuePosition?: number; check?: string;
+}
+export interface StudioVideoBatch {
+  requestId: string; batchId?: string; sessionId: string | null; anchorEntryId?: string; shots: StudioBatchShot[];
+}
 export interface StudioExecution {
+  videoEstimateOnly?: boolean;
+  videoBatches?: StudioVideoBatch[];
   artifactCursor?: string | null;
   referenceWarnings?: string[];
   videoScheduling?: boolean;

@@ -58,6 +58,9 @@ export async function uploadStudioLocalFile(
 }
 export function workspaceError(error: unknown): string {
   if (error === 'studio_video_account_changed') return '当前视频账号或凭据已更换，请切回原账号核对这批镜头。';
+  if (error === 'studio_invalid_session') return '原对话已切换，请回到发起生成的会话核对。';
+  if (error === 'studio_video_original_unavailable') return '原任务或视频状态已变化，请刷新制作任务后再试。';
+  if (error === 'studio_video_review_changed') return '生成条件已变更，请重新查看本批预估。';
   if (error === 'studio_video_budget_units_changed') return '额度换算已变更，请重新查看本次费用。';
   if (error === 'studio_video_commit_pending') return '上次确认的批次仍在核对，请先在本集 Agent 中继续原批次。';
   if (error === 'studio_model_review_changed') return '模型或分辨率已变化，请重新打开生成确认。';

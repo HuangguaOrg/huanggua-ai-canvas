@@ -7,7 +7,7 @@ import type { StudioChatMediaSource } from './studioChatMediaSource';
 
 export function StudioChatMedia({ media, onViewImage }: {
   media: StudioChatMediaSource;
-  onViewImage: (image: StudioChatMediaSource) => void;
+  onViewImage?: (image: StudioChatMediaSource) => void;
 }) {
   const t = useT();
   const [failed, setFailed] = useState(false);
@@ -40,7 +40,7 @@ export function StudioChatMedia({ media, onViewImage }: {
       type="button"
       className="my-1 block max-w-full cursor-zoom-in overflow-hidden rounded-lg border border-canvas-border focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]"
       aria-label={t('查看图片 {name}', { name: label })}
-      onClick={() => onViewImage(media)}
+      onClick={() => onViewImage?.(media)}
     >
       <ViewportImage
         src={media.url}
