@@ -26,12 +26,17 @@ class BudgetTest(unittest.IsolatedAsyncioTestCase):
             if req.url.path.endswith('capabilities'):
                 return httpx.Response(200,json={'protocol':1,'media':['video'],'video_admission_v1':True})
             if req.url.path == '/api/status':
-                return httpx.Response(200,json={'data':{'quota_per_unit':500000}})
+                return httpx.Response(200, json={'data': {
+                    'quota_per_unit': 500000, 'quota_display_type': 'CUSTOM',
+                    'custom_currency_symbol': '￥', 'custom_currency_exchange_rate': 1,
+                }})
             self.assertEqual(json.loads(req.content),selected)
             return httpx.Response(200,json={'success':True,'data':{'batch_id':batch,'revision':1,'limit_quota':15}})
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as remote:
             self.assertTrue(await video_admission.negotiate(remote, {'api_key':'video-fixture'}))
-            self.assertEqual(await video_admission.quota_units(remote),500000)
+            self.assertEqual(await video_admission.budget_display(remote), {
+                'quota_per_usd': 500000, 'symbol': '￥', 'amount_per_usd': '1',
+            })
             receipt = await video_admission.confirm(remote,'launcher-fixture','station',batch,selected)
         self.assertEqual(receipt['revision'],1)
         self.assertEqual(sent, [('GET','/v1/media/submissions/capabilities','Bearer video-fixture'),
@@ -41,6 +46,21 @@ class BudgetTest(unittest.IsolatedAsyncioTestCase):
             async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _:httpx.Response(status,json=body))) as remote:
                 with self.assertRaises(ValueError):
                     await video_admission.confirm(remote,'fixture','station',batch,selected)
+
+    async def test_budget_display_follows_platform_rate_and_rejects_missing_currency(self):
+        for fields, expected in (
+            ({'quota_display_type': 'CNY', 'usd_exchange_rate': 7.26}, ('¥', '7.26')),
+            ({'quota_display_type': 'USD'}, ('$', '1')),
+            ({'quota_display_type': 'TOKENS'}, ('', '500000')),
+            ({'quota_display_type': 'CNY', 'usd_exchange_rate': 0}, None),
+            ({}, None),
+        ):
+            with self.subTest(fields=fields):
+                def handle(_):
+                    return httpx.Response(200, json={'data': {'quota_per_unit': 500000, **fields}})
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as remote:
+                    display = await video_admission.budget_display(remote)
+                self.assertEqual(None if display is None else (display['symbol'], display['amount_per_usd']), expected)
 
     async def test_source_modes_emit_distinct_fields_and_reject_before_staging(self):
         from lib.generation import generation_queue

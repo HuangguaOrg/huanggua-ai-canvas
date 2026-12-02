@@ -63,12 +63,20 @@ def use_video_scheduler(engine_available, negotiated, persisted):
     return engine_available and (negotiated is True or negotiated is None and persisted)
 
 
-def enable_project_video_schedule(manager, name):
+def enable_project_video_schedule(manager, name, estimate_only=False):
     """A negotiated old project can review its original orders before loading any new model."""
     if not manager.project_exists(name):
         raise ValueError('studio_script_required')
-    if manager.load_project(name).get('desktop_video_admission_v1') is not True:
-        manager.update_project(name, lambda project: project.update(desktop_video_admission_v1=True))
+    project = manager.load_project(name)
+    if (project.get('desktop_video_admission_v1') is not True
+            or bool(project.get('desktop_video_estimate_only_v1')) != estimate_only):
+        def enable(current):
+            current['desktop_video_admission_v1'] = True
+            if estimate_only:
+                current['desktop_video_estimate_only_v1'] = True
+            else:
+                current.pop('desktop_video_estimate_only_v1', None)
+        manager.update_project(name, enable)
 
 
 class EpisodeVideos(NamedTuple):

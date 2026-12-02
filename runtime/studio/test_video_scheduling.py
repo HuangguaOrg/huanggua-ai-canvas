@@ -15,7 +15,7 @@ from pathlib import Path
 import unittest
 import urllib.error
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import imageio_ffmpeg
@@ -52,12 +52,13 @@ class SubmissionDialogTest(unittest.IsolatedAsyncioTestCase):
             binding.clear()
             binding.update(json.loads(json.dumps(value)))
         async with httpx.AsyncClient(transport=httpx.MockTransport(transport), base_url='http://isolated/') as client:
+            display = {'quota_per_usd': 500000, 'symbol': '￥', 'amount_per_usd': '1'}
             async def action(data):
                 return await review_video_schedule('project', {'action': 'video_schedule_commit', '_binding': 'episode',
                     '_episode': 1, 'data': data}, client, connect, prepare, lambda _: dict(binding), save,
-                    quota_per_usd=lambda: 500000, account_scope=lambda: 'video-A', confirmation_proof='desktop-test-only')
+                    budget_display=lambda: display, account_scope=lambda: 'video-A', confirmation_proof='desktop-test-only')
             inputs = {'request_id': 'same', 'ids': ['S1'], 'plan_revision': 3, 'max_total_units': 1234,
-                      'actual_cost_shots': [], 'review_token': 'frozen-snapshot', 'reviewedQuotaPerUsd': 500000, 'reviewedAccount': 'video-A', 'confirmation_id': 'injected', 'desktop_proof': 'injected'}
+                      'actual_cost_shots': [], 'review_token': 'frozen-snapshot', 'reviewedBudgetDisplay': display, 'reviewedAccount': 'video-A', 'confirmation_id': 'injected', 'desktop_proof': 'injected'}
             if lose_first_ack:
                 with self.assertRaises(httpx.ReadTimeout):
                     await action(inputs)
@@ -83,6 +84,25 @@ class SubmissionDialogTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('desktop_proof', calls[2][1])
         self.assertEqual(calls[2][1]['review_token'], 'frozen-snapshot')
         self.assertNotIn('reviewedAccount', calls[2][1])
+        self.assertNotIn('reviewedBudgetDisplay', calls[2][1])
+
+    async def test_changed_budget_display_requires_a_new_review_before_authorization(self):
+        current_display = {'quota_per_usd': 500000, 'symbol': '￥', 'amount_per_usd': '7.26'}
+        calls = []
+        def transport(request):
+            calls.append(request.url.path.split('/')[-1])
+            return httpx.Response(200, json={'targets': [{'unit_id': 'S1', 'status': 'ready'}]})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport), base_url='http://isolated/') as client:
+            body = {'action': 'video_schedule_commit', '_binding': 'episode', '_episode': 1, 'data': {
+                'request_id': 'same', 'ids': ['S1'], 'max_total_units': 1234, 'reviewedAccount': 'video-A',
+                'reviewedBudgetDisplay': {**current_display, 'amount_per_usd': '1'},
+            }}
+            save = Mock()
+            with self.assertRaisesRegex(ValueError, 'studio_video_budget_units_changed'):
+                await review_video_schedule('project', body, client, AsyncMock(), AsyncMock(), lambda _: {}, save,
+                    budget_display=lambda: current_display, account_scope=lambda: 'video-A', confirmation_proof='test-proof')
+        self.assertEqual(calls, ['preview', 'preview'])
+        save.assert_not_called()
 
     async def test_recovery_does_not_use_current_model_approval_or_caller_supplied_receipt(self):
         calls, headers, connect, prepare = await self.exercise('recover')
@@ -111,12 +131,13 @@ class SubmissionDialogTest(unittest.IsolatedAsyncioTestCase):
             binding.clear()
             binding.update(json.loads(json.dumps(value)))
         async with httpx.AsyncClient(transport=httpx.MockTransport(transport), base_url='http://isolated/') as client:
+            display = {'quota_per_usd': 10, 'symbol': '￥', 'amount_per_usd': '1'}
             async def action(data):
                 return await review_video_schedule('project', {'action': 'video_schedule_commit', '_binding':'episode',
                     '_episode':1, 'data':data}, client, AsyncMock(), AsyncMock(), lambda _: dict(binding), save,
-                    quota_per_usd=lambda: 10, account_scope=lambda: current, confirmation_proof='test-proof')
+                    budget_display=lambda: display, account_scope=lambda: current, confirmation_proof='test-proof')
             request = {'request_id':'same', 'ids':['S1'], 'plan_revision':1, 'expected_revision':2, 'max_total_units':45,
-                       'actual_cost_shots':['S1'], 'reviewedQuotaPerUsd':10, 'reviewedAccount':current}
+                       'actual_cost_shots':['S1'], 'reviewedBudgetDisplay':display, 'reviewedAccount':current}
             with self.assertRaises(httpx.ReadTimeout):
                 await action(request)
             current = 'video-B'

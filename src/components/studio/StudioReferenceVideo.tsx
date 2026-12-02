@@ -26,12 +26,12 @@ interface Admission extends ProductionReply {
   confirmation?: { tiers: { request_duration_seconds: number; unit_ids: string[] }[] };
 }
 
-export default function StudioReferenceVideo({ project, episode, onPlan }: { project: StudioProject; episode: StudioEpisode; onPlan: () => void }) {
+export default function StudioReferenceVideo({ project, episode, onPlan, initialShot }: { initialShot?: string; project: StudioProject; episode: StudioEpisode; onPlan: () => void }) {
   const scope = { projectId: project.id, episodeId: episode.id };
   const query = useWorkspaceQuery<{ units?: Unit[]; unit_capabilities?: Record<string, Capability>; unit_references?: Record<string, { images?: string[]; videos?: string[] }>; rejected?: boolean; diagnostic?: unknown }>(scope, 'reference_units');
   const assets = useWorkspaceQuery<{ project?: Record<string, Record<string, unknown>> }>(scope, 'project');
   const execution = useAppStore(s => s.studioExecutions[`${project.id}/${episode.id}`]);
-  const [selected, setSelected] = useState('');
+  const [selected, setSelected] = useState(initialShot ?? '');
   const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const [editing, setEditing] = useState<Unit | 'new'>(); const [text, setText] = useState(''); const [duration, setDuration] = useState(5); const [note, setNote] = useState('');
   const [preview, setPreview] = useState<unknown>();

@@ -399,6 +399,8 @@ async def video_schedule(name, body, client, *, stage, confirmation_proof=None):
     if action == 'preview' and body['action'] == 'video_schedule_preview' and 'expected_revision' not in data:
         # A draft may predate an Agent edit. Let the user review the current plan before consent.
         fields.discard('plan_revision')
+    if data.get('billing_mode') == 'estimate_only':
+        fields.add('billing_mode')
     if action == 'confirm':
         fields.update(('max_total_units', 'actual_cost_shots', 'review_token'))
     if action == 'submit':
@@ -411,7 +413,7 @@ async def video_schedule(name, body, client, *, stage, confirmation_proof=None):
 
 
 async def review_video_schedule(name, body, client, connect, prepare, read_binding, write_binding, *,
-                                quota_per_usd, account_scope, confirmation_proof):
+                                budget_display, account_scope, confirmation_proof, estimate_only=lambda: False, origin_for=None):
     """A lost desktop acknowledgement resumes the recorded consent in its original episode."""
     key = body['_binding']
     binding = read_binding(key)
@@ -426,6 +428,20 @@ async def review_video_schedule(name, body, client, connect, prepare, read_bindi
     if not isinstance(data, dict) or not isinstance(data.get('request_id'), str) or not 1 <= len(data['request_id']) <= 128:
         raise ValueError('studio_invalid_request')
     previewing = body['action'] == 'video_schedule_preview'
+    if 'expectedSessionId' in data and data['expectedSessionId'] != binding.get('session_id'):
+        raise ValueError('studio_invalid_session')
+    receipts = binding.setdefault('videoBatchHistory', {}).setdefault(owner, {})
+    if not previewing and data['request_id'] in receipts:
+        receipt = receipts[data['request_id']]
+        return {'task_ids_by_unit': {shot['id']: shot['taskId'] for shot in receipt['shots'] if shot.get('taskId')}}
+    # The proof is about selected shots. Only a negotiated platform may omit a spending limit.
+    if not saved and estimate_only() and not data.get('expected_revision'):
+        if previewing:
+            body['data'] = data = {**data, 'billing_mode': 'estimate_only'}
+        elif data.get('billing_mode') != 'estimate_only':
+            raise ValueError('studio_video_review_changed')
+    elif not saved and data.get('billing_mode') == 'estimate_only':
+        raise ValueError('studio_video_review_changed')
     if any(grant.get('request_id') == data['request_id'] for key, grant in commits.items() if key != owner):
         raise ValueError('studio_video_account_changed')
     if saved and not previewing:
@@ -458,7 +474,11 @@ async def review_video_schedule(name, body, client, connect, prepare, read_bindi
                     return prior
                 prior.update(reviewedModel=(body.get('models') or {}).get('video'), reviewedResolution=body.get('_video_resolution'))
             prior['reviewedAccount'] = account_scope()
-            prior['quota_per_usd'] = quota_per_usd()
+            prior['budget_display'] = budget_display()
+        if data.get('billing_mode') == 'estimate_only':
+            if not estimate_only():
+                raise ValueError('studio_video_review_changed')
+            prior['billing_mode'] = 'estimate_only'
         if previewing:
             return prior
 
@@ -466,11 +486,15 @@ async def review_video_schedule(name, body, client, connect, prepare, read_bindi
         if needs_confirmation:
             if not account_scope() or data.get('reviewedAccount') != account_scope():
                 raise ValueError('studio_video_account_changed')
-            if data.get('reviewedQuotaPerUsd') != quota_per_usd():
+            if data.get('billing_mode') != 'estimate_only' and data.get('reviewedBudgetDisplay') != prior.get('budget_display'):
                 raise ValueError('studio_video_budget_units_changed')
         saved = {k: data[k] for k in ('request_id', 'ids', 'force', 'plan_revision', 'review_token', 'supersedes_request_id',
-                     'reviewedModel', 'reviewedAccount', 'reviewedResolution', 'reviewedQuotaPerUsd',
-                     'expected_revision', 'confirmed_request_durations', 'max_total_units', 'actual_cost_shots') if k in data}
+                     'reviewedModel', 'reviewedAccount', 'reviewedResolution', 'reviewedBudgetDisplay',
+                     'expected_revision', 'confirmed_request_durations', 'max_total_units', 'actual_cost_shots', 'billing_mode') if k in data}
+        if data.get('billing_mode') == 'estimate_only':
+            if 'max_total_units' in data or 'actual_cost_shots' in data:
+                raise ValueError('studio_invalid_request')
+            saved['origin'] = await origin_for(data['request_id']) if origin_for else {'sessionId': None}
         saved['needs_confirmation'] = needs_confirmation
         commits[owner] = saved
         write_binding(key, binding)
@@ -493,6 +517,9 @@ async def review_video_schedule(name, body, client, connect, prepare, read_bindi
         result = {'budget_amended': True}
     else:
         result = await video_schedule(name, body, client, stage='submit')
+    if saved.get('billing_mode') == 'estimate_only' and not result.get('rejected'):
+        from video_batch_results import remember_batch
+        receipts[saved['request_id']] = remember_batch(saved, result)
     commits.pop(owner, None)
     drafts = binding.get('videoDrafts') or {}
     old_request = (drafts.get(owner) or {}).get('request_id')

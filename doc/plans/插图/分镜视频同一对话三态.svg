@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1224" height="602" viewBox="0 0 1224 602" role="img" aria-labelledby="title desc">
+  <title id="title">分镜视频在同一对话的三个时刻</title>
+  <desc id="desc">从查看两镜的人民币预估花费，到平台接单，再到成片预览。每个画面底部保留本集制作任务与输入框。</desc>
+  <style>
+    text { font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #f3f2f8; font-size: 16px; }
+    .heading { font-size: 26px; font-weight: 600; }
+    .state { font-size: 19px; font-weight: 600; }
+    .bold { font-weight: 600; }
+    .secondary { fill: #b6b7cb; }
+    .sm { font-size: 14px; }
+    .money { font-size: 21px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .ok { fill: #80d4ae; }
+    .inflight { fill: #c1bbff; }
+    .surface { fill: #181820; stroke: #353543; }
+    .card { fill: #20202c; stroke: #393948; }
+    .rule { stroke: #383845; }
+  </style>
+<rect x="0" y="0" width="1224" height="602" rx="0" fill="#111118"/>
+<text x="26" y="48" class="heading">分镜视频生成</text>
+<text x="1196" y="45" class="secondary sm" text-anchor="end">同一段对话的三个时刻   ·   预估金额为示例</text>
+<g transform="translate(24 73)">
+<rect x="0" y="0" width="384" height="505" rx="12"  class="surface"/>
+<text x="20" y="35" class="state">生成前</text>
+<line x1="0" y1="52" x2="384" y2="52" class="rule"/>
+<text x="20" y="84" class="bold">黄瓜 AI</text>
+<text x="20" y="116">这两个镜头可以一起生成。</text>
+<rect x="18" y="138" width="348" height="196" rx="8"  class="card"/>
+<text x="32" y="170" class="bold">E1S13</text>
+<text x="350" y="170" class="secondary" text-anchor="end">4 秒</text>
+<text x="32" y="200" class="bold">E1S14</text>
+<text x="350" y="200" class="secondary" text-anchor="end">4 秒</text>
+<line x1="32" y1="216" x2="350" y2="216" class="rule"/>
+<text x="32" y="249" class="secondary">本批预计</text>
+<text x="112" y="250" class="money">¥4.80</text>
+<text x="351" y="247" class="inflight sm" text-anchor="end">估价明细 ›</text>
+<rect x="32" y="273" width="320" height="36" rx="7" fill="#665cde" stroke="#847bea"/>
+<text x="192.0" y="297" class="bold sm" text-anchor="middle">生成 2 个镜头</text>
+<line x1="0" y1="370" x2="384" y2="370" class="rule"/>
+<path d="m 20 390 4 4 -4 4" stroke="#b6b7cb" fill="none" stroke-width="2" stroke-linejoin="round"/>
+<text x="33" y="400" class="bold sm">制作任务</text>
+<text x="365" y="400" class="secondary sm" text-anchor="end">本集镜头视频 12/14 已完成</text>
+<line x1="0" y1="417" x2="384" y2="417" class="rule"/>
+<rect x="16" y="432" width="352" height="55" rx="8" fill="#16161e" stroke="#383845"/>
+<text x="30" y="465" class="secondary sm">输入制作要求…</text>
+<path d="m 329 461 18 -9 -6 17 -4 -7 -8 -1 z m 8 1 10 -10" fill="none" stroke="#9c99c4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g transform="translate(420 73)">
+<rect x="0" y="0" width="384" height="505" rx="12"  class="surface"/>
+<text x="20" y="35" class="state">生成中</text>
+<line x1="0" y1="52" x2="384" y2="52" class="rule"/>
+<text x="20" y="84" class="bold">黄瓜 AI</text>
+<text x="20" y="116">已提交，正在生成镜头视频。</text>
+<rect x="18" y="138" width="348" height="156" rx="8"  class="card"/>
+<text x="32" y="170" class="bold">本批进度 · 1/2 已完成</text>
+<line x1="32" y1="183" x2="350" y2="183" class="rule"/>
+<text x="32" y="215">E1S13</text>
+<text x="350" y="215" class="ok" text-anchor="end">已完成</text>
+<text x="32" y="253">E1S14</text>
+<text x="350" y="253" class="inflight" text-anchor="end">平台已接单</text>
+<text x="20" y="327" class="secondary">完成后会在这里汇报。</text>
+<line x1="0" y1="370" x2="384" y2="370" class="rule"/>
+<path d="m 20 390 4 4 -4 4" stroke="#b6b7cb" fill="none" stroke-width="2" stroke-linejoin="round"/>
+<text x="33" y="400" class="bold sm">制作任务</text>
+<text x="365" y="400" class="secondary sm" text-anchor="end">本集镜头视频 13/14 已完成</text>
+<line x1="0" y1="417" x2="384" y2="417" class="rule"/>
+<rect x="16" y="432" width="352" height="55" rx="8" fill="#16161e" stroke="#383845"/>
+<text x="30" y="465" class="secondary sm">输入制作要求…</text>
+<path d="m 329 461 18 -9 -6 17 -4 -7 -8 -1 z m 8 1 10 -10" fill="none" stroke="#9c99c4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g transform="translate(816 73)">
+<rect x="0" y="0" width="384" height="505" rx="12"  class="surface"/>
+<text x="20" y="35" class="state">生成完成</text>
+<line x1="0" y1="52" x2="384" y2="52" class="rule"/>
+<text x="20" y="84" class="bold">黄瓜 AI</text>
+<text x="20" y="116">两个镜头已完成，可以预览。</text>
+<rect x="18" y="138" width="348" height="134" rx="8"  class="card"/>
+<rect x="31" y="150" width="155" height="73" rx="5" fill="#373a43"/>
+<circle cx="108" cy="187" r="14" fill="#282932"/>
+<path d="M 104 179 L 116 187 L 104 195 Z" fill="#e9e9f1"/>
+<text x="31" y="250" class="bold sm">E1S13</text>
+<rect x="198" y="150" width="155" height="73" rx="5" fill="#3b3541"/>
+<circle cx="275" cy="187" r="14" fill="#282932"/>
+<path d="M 271 179 L 283 187 L 271 195 Z" fill="#e9e9f1"/>
+<text x="198" y="250" class="bold sm">E1S14</text>
+<rect x="19" y="291" width="164" height="36" rx="7" fill="#252534" stroke="#454554"/>
+<text x="101.0" y="315" class="bold sm" text-anchor="middle">查看分镜</text>
+<rect x="193" y="291" width="173" height="36" rx="7" fill="#252534" stroke="#454554"/>
+<text x="279.5" y="315" class="bold sm" text-anchor="middle">打开剪辑</text>
+<line x1="0" y1="370" x2="384" y2="370" class="rule"/>
+<path d="m 20 390 4 4 -4 4" stroke="#b6b7cb" fill="none" stroke-width="2" stroke-linejoin="round"/>
+<text x="33" y="400" class="bold sm">制作任务</text>
+<text x="365" y="400" class="secondary sm" text-anchor="end">本集镜头视频 14/14 已完成</text>
+<line x1="0" y1="417" x2="384" y2="417" class="rule"/>
+<rect x="16" y="432" width="352" height="55" rx="8" fill="#16161e" stroke="#383845"/>
+<text x="30" y="465" class="secondary sm">输入制作要求…</text>
+<path d="m 329 461 18 -9 -6 17 -4 -7 -8 -1 z m 8 1 10 -10" fill="none" stroke="#9c99c4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+</svg>

@@ -20,7 +20,7 @@ import StudioUpload from './StudioUpload';
 import StudioVersions from './StudioVersions';
 
 const noArtifacts: StudioArtifact[] = [];
-export default function StudioEpisodeView({ project, episode, onAsk }: { project: StudioProject; episode: StudioEpisode; onAsk: () => void }) {
+export default function StudioEpisodeView({ project, episode, onAsk, initialShot }: { initialShot?: string; project: StudioProject; episode: StudioEpisode; onAsk: () => void }) {
   const t = useT();
   const stage = useAppStore(s => s.studioStage);
   const setStage = useAppStore(s => s.setStudioStage);
@@ -29,7 +29,7 @@ export default function StudioEpisodeView({ project, episode, onAsk }: { project
   const formal = useStudioScript(execution?.artifacts ?? noArtifacts);
   const registeredSource = (execution?.artifacts ?? noArtifacts).filter(a => a.name === `source/episode_${execution?.episodeNumber}.txt`);
   const shots: StudioDisplayShot[] = useMemo(() => formal.formal ? formal.shots ?? [] : episode.shots, [formal.formal, formal.shots, episode.shots]);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(initialShot ?? null);
   const [sourceOpen, setSourceOpen] = useState(false);
   const [listCollapsed, setListCollapsed] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -113,7 +113,7 @@ export default function StudioEpisodeView({ project, episode, onAsk }: { project
       <div className="flex flex-wrap items-center justify-end gap-2 border-b border-canvas-border px-3 py-2">
         <StudioVideoSchedule scope={scope} label="补齐本集视频" disabled={!shots.length} onPlan={onAsk} />
       </div>}
-    {view === 'board' && project.generationMode === 'reference_video' && <StudioReferenceVideo project={project} episode={episode} onPlan={onAsk} />}
+    {view === 'board' && project.generationMode === 'reference_video' && <StudioReferenceVideo initialShot={initialShot} project={project} episode={episode} onPlan={onAsk} />}
     {view === 'board' && project.generationMode !== 'reference_video' && <div className={`studio-shot-split min-h-0 flex-1 ${listCollapsed ? 'is-list-collapsed' : ''}`}>
       <aside className="ui-scroll flex min-h-0 flex-col overflow-y-auto border-r border-canvas-border" aria-label={t('镜头列表')}>
         <div className="flex h-11 shrink-0 items-center justify-between border-b border-canvas-border px-2 text-xs">{!listCollapsed && <span>{t('分镜')} · {shots.length}</span>}{!listCollapsed && <button className="ui-btn ui-btn--ghost ui-btn--sm" disabled={adding} onClick={addShot} aria-label={t('添加镜头')}><Plus size={14} /></button>}<button className="ui-btn ui-btn--ghost ui-btn--sm" aria-label={t(listCollapsed ? '展开镜头列表' : '收起镜头列表')} aria-expanded={!listCollapsed} onClick={() => setListCollapsed(!listCollapsed)}>{listCollapsed ? <PanelLeftOpen size={13} /> : <PanelLeftClose size={13} />}</button></div>
