@@ -52,10 +52,12 @@ function fixture() {
     if (path.startsWith('/actions/workflows/17/runs?head_sha=')) {
       const query = new URL(path, 'https://fixture.invalid').searchParams;
       const requestedSha = query.get('head_sha');
-      if (requestedSha === sha) return { workflow_runs: state.runs };
+      if (requestedSha === sha) return { workflow_runs: state.indexedRuns ?? state.runs };
       return { workflow_runs: state.baselineExactRuns.get(requestedSha)
         ?? state.baselineRuns.filter((run) => run.head_sha === requestedSha) };
     }
+    if (path === '/actions/workflows/17/runs?per_page=100') return { workflow_runs: state.recentRuns ?? [] };
+    if (path === '/actions/runs/71') return state.runs[0];
     if (path.startsWith('/actions/workflows/17/runs?event=push&per_page=100')) {
       const page = Number(new URL(path, 'https://fixture.invalid').searchParams.get('page') || '1');
       return { workflow_runs: state.baselinePages?.[page - 1] ?? (page === 1 ? state.baselineRuns : []) };
@@ -256,6 +258,24 @@ describe('完整源码基线', () => {
 });
 
 describe('可信源码 CI 与前端 artifact 证明', () => {
+  it('标签搜索索引为空时，从近期运行找到同仓同标签同提交并直接复核最新尝试', async () => {
+    const { state, api } = fixture();
+    const run = state.runs[0];
+    state.indexedRuns = [];
+    state.recentRuns = [{ ...run, id: 70 }, run,
+      { ...run, id: 72, event: 'workflow_dispatch' }, { ...run, id: 73, head_sha: otherSha },
+      { ...run, id: 74, head_branch: 'master' }, { ...run, id: 75, head_repository: { full_name: 'fork/repo' } }];
+    await expect(inspectSourceCi(api, context)).resolves.toMatchObject({ status: 'success', runId: 71, artifactId: 90 });
+    state.runs = [{ ...run, status: 'in_progress' }];
+    await expect(inspectSourceCi(api, context)).resolves.toEqual({ status: 'pending' });
+    state.runs = [{ ...run, conclusion: 'failure' }];
+    await expect(inspectSourceCi(api, context)).rejects.toThrow('源码 CI 未通过');
+    state.runs = [{ ...run, run_attempt: 2 }];
+    await expect(inspectSourceCi(api, context)).rejects.toThrow('产物缺失');
+    state.runs = [{ ...run, head_sha: otherSha }];
+    await expect(inspectSourceCi(api, context)).rejects.toThrow('标签身份不符');
+  });
+
   it('只接受同仓库同版本标签 push 的准确工作流与 SHA', async () => {
     const { state, api } = fixture();
     await expect(inspectSourceCi(api, context)).resolves.toMatchObject({ status: 'success', mode: 'full', base: '', runId: 71, artifactId: 90 });
