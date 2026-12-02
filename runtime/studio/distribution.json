@@ -4,7 +4,7 @@
   "url": "https://github.com/HuangguaOrg/huanggua-ai-canvas/releases/download/runtime-2026.11.22.1/huanggua-desktop-runtime-windows-x64.zip",
   "sha256": "49fc705d38a9370374d13977c42d7bfff47b8eb360e5d82c51c2b23418987918",
   "engineUpdate": {
-    "commit": "d7f104fee270480a261c1c1cc3d4bd1c828c370c",
-    "sha256": "28d60db1567e5df387a21e6ea18179b7759d0045826402afbd8ee0b331db58c3"
+    "commit": "9471edac517fd4acce62598cf5789edc0048a72d",
+    "sha256": "be93fb195ef90ea30cbc8f39ab132892ee6030cf17e816392a566add69b2c237"
   }
 }
