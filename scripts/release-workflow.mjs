@@ -212,9 +212,19 @@ export async function inspectSourceCi(api, { repository, branch, tag, sha }) {
   validSha(sha);
   validateTag(tag);
   const workflow = await sourceWorkflow(api);
-  const runs = (await workflowRuns(api, `/actions/workflows/${workflow.id}/runs?head_sha=${sha}&event=push&branch=${encodeURIComponent(tag)}&per_page=100`))
-    .filter((run) => trustedSourceRun(run, workflow, repository) && run.head_sha === sha && run.head_branch === tag);
-  const run = runs.sort((a, b) => b.id - a.id)[0];
+  const matchesTag = (run) => trustedSourceRun(run, workflow, repository) && run.head_sha === sha && run.head_branch === tag;
+  const runsPath = `/actions/workflows/${workflow.id}/runs`;
+  const indexed = await workflowRuns(api, `${runsPath}?head_sha=${sha}&event=push&branch=${encodeURIComponent(tag)}&per_page=100`);
+  let run = indexed.filter(matchesTag).sort((a, b) => b.id - a.id)[0];
+  if (indexed.length === 0) {
+    // 新标签有时已完成构建，但 GitHub 的 SHA/分支过滤索引仍返回空列表。
+    const recent = await api(`${runsPath}?per_page=100`);
+    const candidate = recent.workflow_runs.filter(matchesTag).sort((a, b) => b.id - a.id)[0];
+    if (candidate) {
+      run = await api(`/actions/runs/${candidate.id}`);
+      if (!matchesTag(run) || run.id !== candidate.id) throw new Error('源码 CI 运行详情与标签身份不符');
+    }
+  }
   if (!run || run.status !== 'completed') return { status: run ? 'pending' : 'missing' };
   if (run.conclusion !== 'success') throw new Error('同版本标签的源码 CI 未通过，请修复或人工重跑后再发布');
   const jobs = await attemptJobs(api, run);
