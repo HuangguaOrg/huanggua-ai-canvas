@@ -1,0 +1,64 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+
+import audio_workspace
+
+
+class AudioWorkspaceTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.model = {"id": "song", "kind": "music", "unit": "request", "unit_quota": 562500, "currency": "CNY",
+                      "unit_price": "1.125", "display_name": "Song", "default": True}
+        self.service = {"status": "connected", "api_key": "fixture-audio", "base_url": audio_workspace.ORIGIN,
+                        "models": ["song"], "catalog": [dict(self.model, hidden_secret="fixture-redacted"), {"id": "unknown"}, dict(self.model, unit_price="NaN")]}
+        self.remote = Mock(get=AsyncMock())
+        self.check = lambda kind, key: kind == "audio" and key == "fixture-audio"
+        self.engine = Mock(audio_orders=AsyncMock(return_value={"orders": [
+            {"id": "mine", "episode": 1, "session_id": "current"}, {"id": "edit", "episode": 1, "session_id": None},
+            {"id": "elsewhere", "episode": 1, "session_id": "other"}, {"id": "another", "episode": 2, "session_id": "current"}]}),
+            audio_preview=AsyncMock(), audio_confirm=AsyncMock(), audio_place=AsyncMock())
+        self.assistant = Mock(get_session=AsyncMock(return_value=SimpleNamespace(project_name="p", superseded_by=None)))
+
+    async def call(self, action, **extra):
+        return await audio_workspace.workspace(self.engine, "manager", "p", {"action": action, "_episode": 1, **extra},
+                                               "current", self.assistant)
+
+    async def test_optional_service_never_sends_foreign_or_invalid_key(self):
+        for grant in (None, {}, dict(self.service, api_key="video"), dict(self.service, base_url="https://elsewhere.invalid")):
+            self.assertIsNone(await audio_workspace.negotiate(self.remote, grant, self.check))
+        self.remote.get.assert_not_awaited()
+
+    async def test_only_granted_catalog_is_visible_and_disabled_new_submits_keep_original_receipt_access(self):
+        for enabled in (True, False):
+            self.remote.get.return_value = httpx.Response(200, json={"audio_generation_v1": enabled}, request=httpx.Request("GET", "https://local.invalid"))
+            grant = await audio_workspace.negotiate(self.remote, self.service, self.check)
+            self.assertEqual(grant["catalog"], [self.model] if enabled else [])
+            self.assertEqual(grant["api_key"], "fixture-audio")
+            self.assertIs(self.remote.get.await_args.kwargs["follow_redirects"], False)
+
+    async def test_chat_and_timeline_history_and_confirm_are_scoped(self):
+        self.assertEqual([o['id'] for o in (await self.call('audio_orders', id='current'))['orders']], ['mine'])
+        self.assertEqual([o['id'] for o in (await self.call('audio_orders'))['orders']], ['mine', 'edit'])
+        for other in ("another", "elsewhere"):
+            with self.assertRaisesRegex(ValueError, "studio_invalid_session"):
+                await self.call("audio_confirm", id=other)
+        with self.assertRaisesRegex(ValueError, "studio_invalid_session"):
+            await self.call("audio_confirm", id="mine", data={"origin_session":"stale"})
+        self.engine.audio_confirm.assert_not_awaited()
+        await self.call("audio_confirm", id="mine")
+        self.engine.audio_confirm.assert_awaited_once_with("manager", "p", "mine")
+
+    async def test_preview_rebinds_identity_and_cannot_submit_and_place_only_explicit_choice(self):
+        await self.call("audio_preview", data={"session_id":"wrong", "episode":9, "kind":"music"})
+        self.engine.audio_preview.assert_awaited_once_with("manager", "p", {"session_id":"current", "episode":1, "kind":"music"})
+        self.engine.audio_confirm.assert_not_awaited()
+        await self.call("audio_place", id="mine", data={"index":1, "loop":True,"volume":0.37, "revision":12, "timeline_id":"timeline"})
+        self.engine.audio_place.assert_awaited_once_with("manager","p","mine",1,loop=True,revision=12,volume=0.37,timeline_id="timeline")
+
+    async def test_superseded_session_cannot_confirm(self):
+        self.assistant.get_session.return_value.superseded_by = "new"
+        with self.assertRaisesRegex(ValueError, "studio_invalid_session"):
+            await self.call("audio_confirm", id="mine")
+        self.engine.audio_confirm.assert_not_awaited()
