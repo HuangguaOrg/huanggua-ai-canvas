@@ -191,7 +191,7 @@ jobs:
             os: windows-latest
             cache_key: ci-windows-check
           - platform: macOS
-            os: macos-latest
+            os: macos-15
             cache_key: ci-macos-check
           - platform: Linux
             os: ubuntu-latest
