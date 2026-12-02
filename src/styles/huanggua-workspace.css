@@ -106,13 +106,6 @@ button.studio-step-pill:hover { background: var(--theme-hover); color: var(--the
   border-color: var(--danger);
   color: var(--brand-contrast);
 }
-.studio-md code {
-  border-radius: 4px;
-  border: 1px solid var(--theme-border);
-  background: var(--theme-card);
-  padding: 1px 5px;
-  font-size: 11px;
-}
 .studio-project-card { border: 1px solid var(--theme-border); border-radius: var(--ui-radius-lg); padding: 24px; background: var(--theme-surface); }
 .studio-project-card:hover { background: var(--theme-hover); border-color: var(--brand); }
 .studio-resource-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); gap: 16px; }

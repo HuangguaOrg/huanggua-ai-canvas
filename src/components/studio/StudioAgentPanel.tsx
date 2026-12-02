@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   Bot,
@@ -17,6 +17,9 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import { useT } from '../../i18n';
 import type { StudioAttachment, StudioEpisode, StudioProject, StudioQuestion } from '../../types/studio';
+import ChatMarkdown, { type ChatMarkdownLink } from '../chat/ChatMarkdown';
+import { StudioChatImagePreview, StudioChatMedia } from './StudioChatMedia';
+import { resolveStudioChatMedia, type StudioChatMediaSource } from './studioChatMediaSource';
 import StudioVideoSchedule from './StudioVideoSchedule';
 import StudioTaskModelSettings from './StudioTaskModelSettings';
 import { studioModelKinds, studioTargets, taskModel } from '../../services/studioTaskModels';
@@ -73,6 +76,22 @@ export default function StudioAgentPanel({
   const [attachmentBusy, setAttachmentBusy] = useState(false);
   const [rewriteBusy, setRewriteBusy] = useState(false);
   const [rewriteError, setRewriteError] = useState('');
+  const [imagePreview, setImagePreview] = useState<{
+    media: StudioChatMediaSource;
+    sessionId: string | null | undefined;
+  }>();
+
+  const artifacts = state.execution?.artifacts;
+  const mediaArtifacts = useMemo(() => new Map(artifacts?.map(a => [a.name, a])), [artifacts]);
+  const executionProject = state.execution?.project;
+  const sessionId = state.execution?.sessionId;
+  const viewImage = useCallback((media: StudioChatMediaSource) => {
+    setImagePreview({ media, sessionId });
+  }, [sessionId]);
+  const renderMediaLink = useCallback((link: ChatMarkdownLink) => {
+    const media = resolveStudioChatMedia(link, executionProject, mediaArtifacts);
+    return media && <StudioChatMedia key={media.url} media={media} onViewImage={viewImage} />;
+  }, [executionProject, mediaArtifacts, viewImage]);
 
   const scope = { projectId: project.id, episodeId: episode.id };
   const projectQuery = useWorkspaceQuery<{
@@ -320,15 +339,15 @@ export default function StudioAgentPanel({
                 <div className="studio-user-bubble space-y-2 text-xs leading-6">
                   {turn.images.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
-                      {turn.images.map((url, idx) => (
-                        <img key={idx} src={url} alt="对话附图" className="max-h-36 rounded-lg object-cover" />
+                      {turn.images.map((href, idx) => (
+                        <span key={idx} className="min-w-0">
+                          {renderMediaLink({ href, label: t('图片'), image: true })}
+                        </span>
                       ))}
                     </div>
                   )}
                   {turn.texts.map((txt, idx) => (
-                    <p key={idx} className="whitespace-pre-wrap break-words">
-                      {txt}
-                    </p>
+                    <ChatMarkdown key={idx} value={txt} renderLink={renderMediaLink} />
                   ))}
                 </div>
                 {turn.rewritable && turn.uuid && (
@@ -367,7 +386,11 @@ export default function StudioAgentPanel({
 
               {turn.blocks.map((block, idx) => {
                 if (block.type === 'image') {
-                  return <img key={idx} src={block.url} alt="生成预览" className="max-h-44 rounded-lg" />;
+                  return (
+                    <div key={idx}>
+                      {renderMediaLink({ href: block.url, label: t('生成预览'), image: true })}
+                    </div>
+                  );
                 }
                 if (block.isError) {
                   return (
@@ -376,7 +399,7 @@ export default function StudioAgentPanel({
                     </p>
                   );
                 }
-                return <FormattedMarkdown key={idx} text={block.text} />;
+                return <ChatMarkdown key={idx} value={block.text} renderLink={renderMediaLink} />;
               })}
 
               {showStandaloneThinking && (
@@ -646,6 +669,10 @@ export default function StudioAgentPanel({
           {t('Ctrl+Enter 快捷发送 · 调用模型按量计费，生成资源自动保存至本地与资源库')}
         </p>
       </div>
+      <StudioChatImagePreview
+        image={isOpen && imagePreview?.sessionId === sessionId ? imagePreview?.media : undefined}
+        onClose={() => setImagePreview(undefined)}
+      />
     </aside>
   );
 }
@@ -706,134 +733,6 @@ function AssistantStepGroup({ steps, active }: { steps: StudioToolStep[]; active
       )}
     </div>
   );
-}
-
-function renderInlineMarkdown(line: string): ReactNode[] {
-  const tokens = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
-  return tokens.map((part, idx) => {
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return (
-        <strong key={idx} className="font-semibold text-canvas-text">
-          {part.slice(2, -2)}
-        </strong>
-      );
-    }
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-      return <code key={idx}>{part.slice(1, -1)}</code>;
-    }
-    return part;
-  });
-}
-
-function FormattedMarkdown({ text }: { text: string }) {
-  const lines = text.split('\n');
-  const elements: ReactNode[] = [];
-  let listItems: Array<{ ordered: boolean; content: string }> = [];
-  let codeFence: string[] | null = null;
-
-  const flushList = (keySeed: number) => {
-    if (!listItems.length) return;
-    const isOrdered = listItems[0].ordered;
-    const Tag = isOrdered ? 'ol' : 'ul';
-    elements.push(
-      <Tag
-        key={`list-${keySeed}`}
-        className={`space-y-1 pl-4 ${isOrdered ? 'list-decimal' : 'list-disc'} text-canvas-text`}
-      >
-        {listItems.map((item, idx) => (
-          <li key={idx} className="leading-6">
-            {renderInlineMarkdown(item.content)}
-          </li>
-        ))}
-      </Tag>,
-    );
-    listItems = [];
-  };
-
-  for (let i = 0; i < lines.length; i++) {
-    const rawLine = lines[i];
-    const trimmed = rawLine.trim();
-
-    if (trimmed.startsWith('```')) {
-      flushList(i);
-      if (codeFence === null) {
-        codeFence = [];
-      } else {
-        elements.push(
-          <pre
-            key={`code-${i}`}
-            className="ui-scroll overflow-x-auto rounded-lg border border-canvas-border bg-canvas-card p-2.5 text-[11px] leading-5"
-          >
-            {codeFence.join('\n')}
-          </pre>,
-        );
-        codeFence = null;
-      }
-      continue;
-    }
-
-    if (codeFence !== null) {
-      codeFence.push(rawLine);
-      continue;
-    }
-
-    if (!trimmed) {
-      flushList(i);
-      continue;
-    }
-
-    if (/^---+$/.test(trimmed)) {
-      flushList(i);
-      elements.push(<hr key={`hr-${i}`} className="border-canvas-border/60" />);
-      continue;
-    }
-
-    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
-    if (headingMatch) {
-      flushList(i);
-      elements.push(
-        <h3 key={`h-${i}`} className="pt-1 text-xs font-semibold text-canvas-text">
-          {renderInlineMarkdown(headingMatch[2])}
-        </h3>,
-      );
-      continue;
-    }
-
-    const bulletMatch = /^[-*•]\s+(.+)$/.exec(trimmed);
-    if (bulletMatch) {
-      if (listItems.length && listItems[0].ordered) flushList(i);
-      listItems.push({ ordered: false, content: bulletMatch[1] });
-      continue;
-    }
-
-    const orderedMatch = /^\d+[.)、]\s+(.+)$/.exec(trimmed);
-    if (orderedMatch) {
-      if (listItems.length && !listItems[0].ordered) flushList(i);
-      listItems.push({ ordered: true, content: orderedMatch[1] });
-      continue;
-    }
-
-    flushList(i);
-    elements.push(
-      <p key={`p-${i}`} className="whitespace-pre-wrap break-words leading-6 text-canvas-text">
-        {renderInlineMarkdown(rawLine)}
-      </p>,
-    );
-  }
-
-  flushList(lines.length);
-  if (codeFence !== null && codeFence.length > 0) {
-    elements.push(
-      <pre
-        key="code-tail"
-        className="ui-scroll overflow-x-auto rounded-lg border border-canvas-border bg-canvas-card p-2.5 text-[11px] leading-5"
-      >
-        {codeFence.join('\n')}
-      </pre>,
-    );
-  }
-
-  return <div className="studio-md space-y-2">{elements}</div>;
 }
 
 function Question({

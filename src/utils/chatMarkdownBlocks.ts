@@ -9,8 +9,11 @@ type BlockContent =
 
 export type ChatMarkdownBlock = BlockContent & { start: number; source: string };
 
+const LIST_ITEM = /^\s*([-+*•]|\d+[.)、])\s+(.+)$/;
+
 function splitTableRow(value: string): string[] {
-  return value.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
+  return value.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '')
+    .split(/(?<!\\)\|/).map((cell) => cell.replace(/\\\|/g, '|').trim());
 }
 
 function isTableDivider(value: string): boolean {
@@ -22,7 +25,7 @@ function isBlockStart(lines: string[], index: number): boolean {
   const line = lines[index] ?? '';
   if (!line.trim()) return true;
   if (/^```/.test(line) || /^#{1,6}\s+/.test(line) || /^>\s?/.test(line)) return true;
-  if (/^\s*(?:[-+*]|\d+\.)\s+/.test(line) || /^\s*(?:-{3,}|\*{3,})\s*$/.test(line)) return true;
+  if (LIST_ITEM.test(line) || /^\s*(?:-{3,}|\*{3,})\s*$/.test(line)) return true;
   return index + 1 < lines.length && line.includes('|') && isTableDivider(lines[index + 1]);
 }
 
@@ -94,13 +97,13 @@ export function createChatMarkdownParser(): (value: string) => ChatMarkdownBlock
         push(start, { kind: 'table', header, rows });
         continue;
       }
-      const listItem = /^\s*([-+*]|\d+\.)\s+(.+)$/.exec(line);
+      const listItem = LIST_ITEM.exec(line);
       if (listItem) {
-        const ordered = /\d+\./.test(listItem[1]);
+        const ordered = /^\d/.test(listItem[1]);
         const items: string[] = [];
         while (index < lines.length) {
-          const item = /^\s*([-+*]|\d+\.)\s+(.+)$/.exec(lines[index]);
-          if (!item || /\d+\./.test(item[1]) !== ordered) break;
+          const item = LIST_ITEM.exec(lines[index]);
+          if (!item || /^\d/.test(item[1]) !== ordered) break;
           items.push(item[2]);
           index += 1;
         }
