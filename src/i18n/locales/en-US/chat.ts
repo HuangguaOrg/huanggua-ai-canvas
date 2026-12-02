@@ -481,6 +481,8 @@ const chat = {
   '来源（{count}）': 'Sources ({count})',
 
   // ── AgentTaskTimeline · 状态 ──
+  '本机等待平台空位': 'Waiting locally for gateway capacity',
+  '平台排队中 · 第 {position} 位': 'Gateway queue · position {position}',
   '排队中': 'Queued',
   '规划中': 'Planning',
   '执行中': 'Running',

@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import type { StudioEntry, StudioExecution, StudioProductionTask } from '../../types/studio';
 
 export interface StudioToolClassification {
@@ -433,18 +434,23 @@ export function groupStudioChatTurns(
 
 const productionStatusLabels: Record<string, string> = {
   queued: '排队中', running: '执行中', succeeded: '已完成', failed: '失败', cancelled: '已取消',
-  waiting_dependency: '等待前镜尾帧', media_capacity_busy: '平台繁忙，排队中', waiting_price: '等待报价',
+  waiting_dependency: '等待前镜尾帧', media_capacity_busy: '本机等待平台空位', waiting_price: '等待报价',
   confirmation_required: '待确认费用', check_original_order: '正在核对原单',
   accepted: '平台已接单', awaiting_artifact: '已生成待取回', artifact_download_pending: '已生成待取回',
   confirmation_renewed: '已确认，等待重新核价', refreshing_references: '正在重新暂存素材',
 };
 
 export function productionStatusLabel(task: StudioProductionTask): string {
-  if (task.status === 'cancelled' || task.status === 'succeeded') return productionStatusLabels[task.status];
-  if (task.wait_reason === 'check_original_order' && task.status === 'failed') return '需核对原单';
-  if (task.wait_reason === 'confirmation_required' && task.video_budget?.code === 'media_budget_exceeded') return '需提高本批上限';
-  if (task.wait_reason === 'confirmation_required' && task.video_budget?.code === 'media_bounded_quote_required') return '需授权此镜按实结算';
-  return (task.wait_reason && productionStatusLabels[task.wait_reason]) || productionStatusLabels[task.status] || task.status;
+  if (task.status === 'cancelled' || task.status === 'succeeded') return t(productionStatusLabels[task.status]);
+  const position = task.queue_position;
+  if (task.wait_reason === 'accepted' && (task.status === 'queued' || task.status === 'running')
+      && typeof position === 'number' && Number.isSafeInteger(position) && position > 0) {
+    return t('平台排队中 · 第 {position} 位', { position });
+  }
+  if (task.wait_reason === 'check_original_order' && task.status === 'failed') return t('需核对原单');
+  if (task.wait_reason === 'confirmation_required' && task.video_budget?.code === 'media_budget_exceeded') return t('需提高本批上限');
+  if (task.wait_reason === 'confirmation_required' && task.video_budget?.code === 'media_bounded_quote_required') return t('需授权此镜按实结算');
+  return t((task.wait_reason && productionStatusLabels[task.wait_reason]) || productionStatusLabels[task.status] || task.status);
 }
 
 export function studioTaskCounts(tasks: StudioProductionTask[]) {

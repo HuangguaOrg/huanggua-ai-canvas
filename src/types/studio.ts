@@ -81,7 +81,7 @@ export interface StudioVideoIntent {
 }
 export interface StudioProductionTask {
   task_id: string; task_type: string; status: string; resource_id: string; progress?: number;
-  wait_reason?: string | null; cancellable?: boolean; video_budget?: StudioVideoBudget;
+  queue_position?: number; wait_reason?: string | null; cancellable?: boolean; video_budget?: StudioVideoBudget;
 }
 export interface StudioExecution {
   artifactCursor?: string | null;

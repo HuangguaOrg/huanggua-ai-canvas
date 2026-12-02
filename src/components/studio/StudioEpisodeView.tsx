@@ -91,7 +91,7 @@ export default function StudioEpisodeView({ project, episode, onAsk }: { project
         <input className="ui-input min-w-0 flex-1 font-medium" aria-label={t('分集名称')} maxLength={100} value={episode.name} onChange={e => edit(episode.id, { name: e.target.value })} />
         <details className="relative shrink-0 text-xs"><summary className="ui-btn ui-btn--ghost ui-btn--sm cursor-pointer">{t('制作进度')} · {showVideoLabel && t('镜头视频') + ' '}{completed}/{total}{active.length > 0 && ` · ${active.length} ${t('执行中')}`}</summary>
           <div className="absolute right-0 top-full z-20 mt-2 w-64 space-y-2 rounded-lg border border-canvas-border bg-canvas-surface p-3 shadow-lg">
-            {!tasks.length && <p>{t('暂无制作任务')}</p>}{tasks.map(task => <p key={task.task_id} className="flex justify-between gap-3"><span className="truncate">{task.resource_id} · {formatStudioTaskType(task.task_type)}</span><span>{t(productionStatusLabel(task))}</span></p>)}
+            {!tasks.length && <p>{t('暂无制作任务')}</p>}{tasks.map(task => <p key={task.task_id} className="flex justify-between gap-3"><span className="truncate">{task.resource_id} · {formatStudioTaskType(task.task_type)}</span><span>{productionStatusLabel(task)}</span></p>)}
           </div>
         </details>
       </div>
@@ -158,7 +158,7 @@ export default function StudioEpisodeView({ project, episode, onAsk }: { project
                 </div>
                 <StudioShotGenerate key={`${episode.id}/${shot.id}/video`} scope={scope} shotId={shot.id} kind="video" hasVideo={!!shot.video} onPlan={onAsk} formal={formal.formal} promptReady={!!shot.videoPrompt} imageReady={!!shot.image} ensureFormalShot={ensureFormalShot} />
               </div>
-              {active.filter(task => task.resource_id === shot.id).map(task => <p key={task.task_id} className="text-xs text-canvas-text-secondary">{formatStudioTaskType(task.task_type)} · {t(productionStatusLabel(task))}</p>)}
+              {active.filter(task => task.resource_id === shot.id).map(task => <p key={task.task_id} className="text-xs text-canvas-text-secondary">{formatStudioTaskType(task.task_type)} · {productionStatusLabel(task)}</p>)}
             </div>
           </div>
         </> : !formal.loading && !formal.error && <Empty title={t('暂无分镜')} detail={t('在脚本规划中准备本集内容，或点击左侧“+”添加手工镜头后直接上传本地图片与视频。')} />}

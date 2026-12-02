@@ -434,7 +434,7 @@ export default function StudioAgentPanel({
                         : 'text-canvas-text-muted'
                   }
                 >
-                  {t(productionStatusLabel(task))}
+                  {productionStatusLabel(task)}
                 </span>
                 {(task.cancellable ?? (task.status === 'queued')) && (
                   <button

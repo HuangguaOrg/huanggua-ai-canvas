@@ -174,13 +174,18 @@ async def current_video_tasks(name, selection, owner):
             except (ValueError, AttributeError):
                 pass  # An unreadable legacy payload cannot authorize cancellation.
         item.update(status=status, wait_reason=reason, cancellable=cancellable)
-        if reason in {'waiting_price', 'confirmation_required'}:
+        if reason in {'accepted', 'waiting_price', 'confirmation_required'}:
             from lib.backends.huanggua_submission import read_submission
             try:
                 journal = await asyncio.to_thread(read_submission, row['task_id'])
+                if reason == 'accepted' and journal and journal.get('state') == 'accepted':
+                    position = journal.get('queue_position')
+                    if type(position) is int and 1 <= position <= 2**31 - 1:
+                        item['queue_position'] = position
                 budget = (journal or {}).get('video_budget') or {}
                 code = budget.get('code')
-                if code in {'media_price_unavailable', 'media_budget_exceeded', 'media_bounded_quote_required',
+                if reason in {'waiting_price', 'confirmation_required'} and code in {
+                            'media_price_unavailable', 'media_budget_exceeded', 'media_bounded_quote_required',
                             'media_batch_authorization_required'}:
                     item['video_budget'] = {'code': code, **{k: v for k, v in budget.items()
                         if k in ('quote_quota', 'remaining_quota', 'additional_quota', 'limit_quota')

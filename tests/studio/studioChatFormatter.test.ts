@@ -182,6 +182,11 @@ describe('分镜费用与制作进度', () => {
     });
     const original = {...tasks[3], wait_reason: 'check_original_order'};
     expect(productionStatusLabel(original)).toBe('需核对原单');
+    const queued = { ...original, status: 'queued', wait_reason: 'accepted', queue_position: 2 };
+    expect(productionStatusLabel(queued)).toBe('平台排队中 · 第 2 位');
+    expect(productionStatusLabel({ ...queued, wait_reason: 'media_capacity_busy' })).toBe('本机等待平台空位');
+    expect(productionStatusLabel({ ...queued, queue_position: undefined })).toBe('平台已接单');
+    expect(productionStatusLabel({ ...queued, status: 'succeeded' })).toBe('已完成');
     expect(productionStatusLabel({...original, status:'queued'})).toBe('正在核对原单');
     expect(productionStatusLabel({...original, status:'cancelled', wait_reason:'media_capacity_busy'})).toBe('已取消');
     expect(productionStatusLabel({...original, wait_reason:'confirmation_required', video_budget:{code:'media_bounded_quote_required'}}))
