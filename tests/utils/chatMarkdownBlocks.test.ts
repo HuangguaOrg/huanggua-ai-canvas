@@ -10,6 +10,7 @@ describe('chat Markdown blocks', () => {
     '正文\n---x\n\n- 第一项\n- 第二项\n1. 有序\n2. 次项',
     '正文\r\n\r\n```\r\na\r\n```\r\n\r\n尾部',
     'a | b\n--- | ---\n1 | 2\n\n# 未完成标题\n\n末段',
+    '全部完成了！\n\n| 分镜 | 时长 | 状态 |\n| --- | --- | --- |\n| 8 | 5s | 后台完成 |\n| 9 | 5s | 后台完成 |\n\n**总时长 60 秒**',
   ])('matches full parsing at every streaming boundary: %s', (content) => {
     const parse = createChatMarkdownParser();
     for (let length = 1; length <= content.length; length++) {
@@ -41,6 +42,15 @@ describe('chat Markdown blocks', () => {
       { kind: 'code', language: 'js', code: '1' },
       { kind: 'table', header: ['A'], rows: [['B']] },
       { kind: 'list', ordered: false, items: ['item'] },
+    ]);
+  });
+
+  it('keeps escaped pipes inside a cell and preserves Studio list markers', () => {
+    const parse = createChatMarkdownParser();
+    expect(parse('| 分镜 | 状态 |\n| --- | --- |\n| 8 | 完成 \\| 已保存 |\n\n• 核对素材\n1、 检查时长\n2) 播放成片')).toMatchObject([
+      { kind: 'table', header: ['分镜', '状态'], rows: [['8', '完成 | 已保存']] },
+      { kind: 'list', ordered: false, items: ['核对素材'] },
+      { kind: 'list', ordered: true, items: ['检查时长', '播放成片'] },
     ]);
   });
 });

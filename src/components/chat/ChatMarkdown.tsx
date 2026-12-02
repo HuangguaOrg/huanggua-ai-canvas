@@ -1,21 +1,33 @@
 /**
  * 渲染对话消息的受限 Markdown 子集，并把画布、模型与 Skill 引用交给专用引用组件处理。
  */
-import { memo, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import { createChatMarkdownParser, type ChatMarkdownBlock } from '../../utils/chatMarkdownBlocks';
 import { Icon } from '@iconify/react';
 import ChatReferenceText, { type ChatReferenceHandlers } from './ChatReferenceText';
 import { useT } from '../../i18n';
 
-interface ChatMarkdownProps extends ChatReferenceHandlers {
+export interface ChatMarkdownLink {
+  label: string;
+  href: string;
+  image: boolean;
+}
+
+interface MarkdownRenderOptions extends ChatReferenceHandlers {
+  renderLink?: (link: ChatMarkdownLink) => ReactNode;
+}
+
+interface ChatMarkdownProps extends MarkdownRenderOptions {
   value: string;
 }
 
-interface InlineContentProps extends ChatReferenceHandlers {
-  value: string;
-}
-
-const INLINE_PATTERN = /(@\{[^:}\r\n]+:[^}\r\n]+\}|@model\{[^|}\r\n]+\|[^}\r\n]*\}|@skill\{[^|}\r\n]+\|[^}\r\n]*\}|`[^`\r\n]+`|\[[^\]\r\n]+\]\([^)\s]+\)|\*\*[^*\r\n]+\*\*|~~[^~\r\n]+~~|\*[^*\r\n]+\*)/g;
+const LINK_PATTERN = /(!?)\[([^\]\r\n]*)\]\((?:<([^<>\r\n]+)>|([^\s)]+))(?:[ \t]+"[^"\r\n]*")?\)/;
+const INLINE_PATTERN = new RegExp([
+  /@\{[^:}\r\n]+:[^}\r\n]+\}|@model\{[^|}\r\n]+\|[^}\r\n]*\}|@skill\{[^|}\r\n]+\|[^}\r\n]*\}/.source,
+  /`[^`\r\n]+`/.source,
+  LINK_PATTERN.source,
+  /\*\*[^*\r\n]+\*\*|~~[^~\r\n]+~~|\*[^*\r\n]+\*/.source,
+].join('|'), 'g');
 
 function resolveSafeHref(value: string): string | null {
   const href = value.trim();
@@ -25,10 +37,9 @@ function resolveSafeHref(value: string): string | null {
 
 function InlineContent({
   value,
-  onNodeActivate,
-  onNodeHover,
-  onModelActivate,
-}: InlineContentProps) {
+  renderLink,
+  ...handlers
+}: ChatMarkdownProps) {
   const nodes: ReactNode[] = [];
   let cursor = 0;
 
@@ -42,9 +53,7 @@ function InlineContent({
           key={`text-${cursor}`}
           value={value.slice(cursor, start)}
           compact
-          onNodeActivate={onNodeActivate}
-          onNodeHover={onNodeHover}
-          onModelActivate={onModelActivate}
+          {...handlers}
         />,
       );
     }
@@ -55,9 +64,7 @@ function InlineContent({
           key={`ref-${start}`}
           value={raw}
           compact
-          onNodeActivate={onNodeActivate}
-          onNodeHover={onNodeHover}
-          onModelActivate={onModelActivate}
+          {...handlers}
         />,
       );
     } else if (raw.startsWith('`')) {
@@ -69,30 +76,37 @@ function InlineContent({
           {raw.slice(1, -1)}
         </code>,
       );
-    } else if (raw.startsWith('[')) {
-      const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(raw);
-      const href = linkMatch ? resolveSafeHref(linkMatch[2]) : null;
-      nodes.push(href ? (
-        <a
-          key={`link-${start}`}
-          href={href}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="font-medium text-sky-300 underline decoration-sky-300/35 underline-offset-2 hover:text-sky-200 hover:decoration-sky-200/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50"
-        >
-          {linkMatch?.[1]}
-        </a>
-      ) : (
-        <span key={`unsafe-link-${start}`}>{linkMatch?.[1] ?? raw}</span>
-      ));
+    } else if (raw.startsWith('[') || raw.startsWith('![')) {
+      const [, marker, label, angleHref, plainHref] = LINK_PATTERN.exec(raw)!;
+      const link = { label, href: angleHref ?? plainHref, image: marker === '!' };
+      const rendered = renderLink?.(link);
+      const href = resolveSafeHref(link.href);
+      nodes.push(
+        <Fragment key={`link-${start}`}>
+          {rendered !== undefined ? rendered : (
+            <>
+              {link.image && '!'}
+              {href ? (
+                <a
+                  href={href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-medium text-sky-300 underline decoration-sky-300/35 underline-offset-2 hover:text-sky-200 hover:decoration-sky-200/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50"
+                >
+                  {label || href}
+                </a>
+              ) : <span>{label}</span>}
+            </>
+          )}
+        </Fragment>,
+      );
     } else if (raw.startsWith('**')) {
       nodes.push(
         <strong key={`strong-${start}`} className="font-semibold text-canvas-text">
           <InlineContent
             value={raw.slice(2, -2)}
-            onNodeActivate={onNodeActivate}
-            onNodeHover={onNodeHover}
-            onModelActivate={onModelActivate}
+            renderLink={renderLink}
+            {...handlers}
           />
         </strong>,
       );
@@ -101,9 +115,8 @@ function InlineContent({
         <del key={`del-${start}`} className="text-canvas-text-muted">
           <InlineContent
             value={raw.slice(2, -2)}
-            onNodeActivate={onNodeActivate}
-            onNodeHover={onNodeHover}
-            onModelActivate={onModelActivate}
+            renderLink={renderLink}
+            {...handlers}
           />
         </del>,
       );
@@ -112,9 +125,8 @@ function InlineContent({
         <em key={`em-${start}`} className="italic text-canvas-text-secondary">
           <InlineContent
             value={raw.slice(1, -1)}
-            onNodeActivate={onNodeActivate}
-            onNodeHover={onNodeHover}
-            onModelActivate={onModelActivate}
+            renderLink={renderLink}
+            {...handlers}
           />
         </em>,
       );
@@ -128,9 +140,7 @@ function InlineContent({
         key={`text-${cursor}`}
         value={value.slice(cursor)}
         compact
-        onNodeActivate={onNodeActivate}
-        onNodeHover={onNodeHover}
-        onModelActivate={onModelActivate}
+        {...handlers}
       />,
     );
   }
@@ -173,9 +183,8 @@ function CodeBlock({ code, language }: { code: string; language?: string }) {
 }
 
 const MarkdownBlock = memo(function MarkdownBlock({
-  block, onNodeActivate, onNodeHover, onModelActivate,
-}: ChatReferenceHandlers & { block: ChatMarkdownBlock }) {
-  const inlineProps = { onNodeActivate, onNodeHover, onModelActivate };
+  block, ...inlineProps
+}: MarkdownRenderOptions & { block: ChatMarkdownBlock }) {
   switch (block.kind) {
     case 'code': return <CodeBlock code={block.code} language={block.language} />;
     case 'heading': {
@@ -229,12 +238,18 @@ const MarkdownBlock = memo(function MarkdownBlock({
     );
     case 'paragraph': return (
       <p className="my-1.5 text-canvas-text/90 first:mt-0 last:mb-0">
-        {block.lines.map((line, index) => (
-          <span key={index}>
-            {index > 0 && <br />}
-            <InlineContent value={line} {...inlineProps} />
-          </span>
-        ))}
+        {block.lines.map((line, index) => {
+          const bareUrl = line.trim();
+          const media = /^https?:\/\/[^\s<>]+$/i.test(bareUrl)
+            ? inlineProps.renderLink?.({ href: bareUrl, label: '', image: false })
+            : undefined;
+          return (
+            <span key={index}>
+              {index > 0 && <br />}
+              {media ?? <InlineContent value={line} {...inlineProps} />}
+            </span>
+          );
+        })}
       </p>
     );
   }
