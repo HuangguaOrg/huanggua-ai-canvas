@@ -49,6 +49,7 @@ os.environ.update({
     "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
 })
 import video_specs
+import audio_workspace
 import video_admission
 from model_directory import image_directory
 from task_scope import can_cancel_video, current_video_tasks, episode_video_bindings, project_busy, resolve_targets, task_episodes, video_setting, enable_project_video_schedule, use_video_scheduler
@@ -82,6 +83,7 @@ def read_secret(self, value, dialect):
 protected_secret.ProtectedCredential.process_bind_param = store_secret
 protected_secret.ProtectedCredential.process_result_value = read_secret
 
+from server.services import audio_generation
 from server.app import app
 import server.app as engine_app
 from account_worker import AccountBoundGenerationWorker
@@ -130,6 +132,14 @@ if install_video_batch_approver:
             return video_specs.shot_pricing(model_ref, resolution, model_refs.get('video', {}), video_budget_display)
 
     install_desktop_shot_validator(partial(validate_desktop_shot, pricing_for=pricing_for))
+
+audio_access = None
+
+async def resolve_audio_access(project_name):
+    await connect_account()
+    return audio_access
+
+audio_generation.install_audio_access(resolve_audio_access)
 
 account_checked = 0.0
 account_fingerprint = ""
@@ -189,7 +199,7 @@ async def checked(client, method, path, payload=None):
     return response.json() if response.content else {}
 
 async def connect_account(*, force=False, selected=None):
-    global account_checked, account_fingerprint, models, model_refs, image_display
+    global account_checked, account_fingerprint, models, model_refs, image_display, audio_access
     global image_directory_owner, image_directory_unavailable, video_admission_supported, video_budget_display, video_account_scope, video_estimate_only
     async with account_lock:
         if not force and time.monotonic() - account_checked < 40:
@@ -197,7 +207,7 @@ async def connect_account(*, force=False, selected=None):
         failure = "studio_account_unavailable"
         try:
             async with httpx.AsyncClient(timeout=20, trust_env=False) as remote:
-                response = await remote.get("https://huanggua.my/api/arcreel/account", headers={"Authorization": "Bearer " + SESSION})
+                response = await remote.get("https://huanggua.my/api/arcreel/account", headers={"Authorization": "Bearer " + SESSION, "X-Huanggua-Audio-Capability": "1"})
                 if response.status_code == 401:
                     raise ValueError("studio_login_required")
                 if response.status_code == 403:
@@ -215,6 +225,12 @@ async def connect_account(*, force=False, selected=None):
             services = account["services"]
             if not isinstance(services, dict):
                 raise ValueError("studio_account_invalid_response")
+            services = dict(services)
+            audio = services.pop("audio", None)
+            audio_access = None
+            if audio:
+                async with httpx.AsyncClient(timeout=8, trust_env=False) as remote:
+                    audio_access = await audio_workspace.negotiate(remote, audio, is_account_bound_key)
             video = services.get("video") or {}
             entries = {}
             admission, budget_display, estimate_only = False, None, False
@@ -277,6 +293,7 @@ async def connect_account(*, force=False, selected=None):
             account_checked = time.monotonic()
         except Exception as exc:
             account_checked = 0
+            audio_access = None
             secret_values.clear()
             video_specs.catalog = {}
             video_admission_supported, video_budget_display, video_estimate_only = None, None, False
@@ -295,7 +312,7 @@ async def connect_account(*, force=False, selected=None):
             raise ValueError(failure) from None
 
 def is_account_bound_key(category, value):
-    if category not in ("text", "image", "video") or not isinstance(value, str):
+    if category not in ("text", "image", "video", "audio") or not isinstance(value, str):
         return False
     return bool(re.fullmatch(rf"sk-ad1\.[0-9a-f]{{64}}\.{category}\.[0-9a-f]{{64}}", value))
 
@@ -513,6 +530,12 @@ async def desktop_operation(operation: str, request: Request):
                 if project_name(body) != name:
                     raise ValueError('studio_edit_conflict')
                 return await run_episode(name, body)
+        if operation == "workspace" and body.get("action") in audio_workspace.ACTIONS:
+            from lib.project.project_manager import get_project_manager
+            # Audio orders own their receipt locks. A slow download must not block chat
+            # or unrelated edits behind the project's general-purpose workspace lock.
+            return await audio_workspace.workspace(audio_generation, get_project_manager(), name, body,
+                read_binding(body['_binding']).get('session_id'), get_assistant_service())
         if operation == "workspace":
             from workspace_api import SCHEDULE_ACTIONS, review_video_schedule, workspace
             async with run_locks.setdefault(name, asyncio.Lock()):
@@ -622,7 +645,7 @@ async def desktop_operation(operation: str, request: Request):
             limit = body.get('historyLimit', 100)
             if type(limit) is not int or not 1 <= limit <= 1000:
                 raise ValueError('studio_invalid_request')
-            redactions = (SESSION, TOKEN, *secret_values.values())
+            redactions = (SESSION, TOKEN, *secret_values.values(), *((audio_access["api_key"],) if audio_access else ()))
             source_entries = result.get("entries", [])
             clean_entries = normalize_session_entries(source_entries, redactions)
             result['hasOlder'] = len(clean_entries) > limit
@@ -759,6 +782,8 @@ async def desktop_operation(operation: str, request: Request):
         raise ValueError("studio_operation_denied")
     except OSError:
         return JSONResponse({'error': 'studio_project_storage_unavailable'}, status_code=409)
+    except audio_generation.AudioGenerationError as exc:
+        return JSONResponse({"error": exc.code}, status_code=409)
     except Exception as exc:
         message = str(exc)
         return JSONResponse({"error": message if re.fullmatch(r"studio_[a-z_]+", message) else "studio_execution_failed"}, status_code=409)

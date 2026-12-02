@@ -23,12 +23,14 @@ def bridge_functions(**values):
         node.decorator_list = []
     import video_specs
     import video_admission
+    import audio_workspace
     import task_scope
     from model_directory import image_directory
     aliases = json.loads(source.with_name('legacy-media-model-ids.json').read_text(encoding='utf-8'))
     scope = {'json': json, 're': re, 'asyncio': asyncio, 'Request': object, 'video_specs': video_specs,
              'video_admission': video_admission, 'video_admission_supported': None,
-             'video_account_scope': None, 'install_video_batch_approver': None,
+             'video_account_scope': None, 'install_video_batch_approver': None, 'audio_workspace': audio_workspace,
+             'audio_access': None, 'audio_generation': SimpleNamespace(AudioGenerationError=type('AudioError', (ValueError,), {})),
              'legacy_media_ids': aliases, 'image_display': {}, 'image_directory_owner': None,
              'image_directory_unavailable': False, 'image_directory': image_directory,
              'task_episodes': task_scope.task_episodes, 'project_busy': task_scope.project_busy,
@@ -287,6 +289,7 @@ class AccountModelRefreshTest(unittest.IsolatedAsyncioTestCase):
         remote.get.assert_not_awaited()
         await scope['connect_account'](force=True)
         remote.get.assert_awaited_once()
+        self.assertEqual(remote.get.await_args.kwargs['headers']['X-Huanggua-Audio-Capability'], '1')
         configure.assert_awaited_once_with(services)
         remote.get.side_effect = OSError('offline')
         with self.assertRaisesRegex(ValueError, 'studio_account_unavailable'):

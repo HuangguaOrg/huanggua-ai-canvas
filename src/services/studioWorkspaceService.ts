@@ -57,6 +57,12 @@ export async function uploadStudioLocalFile(
   }
 }
 export function workspaceError(error: unknown): string {
+  if (error === 'studio_audio_unavailable') return '当前账号暂时无法生成音频，请刷新目录或使用已有素材。';
+  if (error === 'studio_audio_quote_changed') return '音频报价已变更，请重新查看本次费用。';
+  if (error === 'studio_audio_revision_changed') return '时间线已更新，请刷新后确认铺设位置。';
+  if (error === 'studio_audio_narration_changed') return '旁白文案或版本已变更，请重新选择段落。';
+  if (error === 'studio_audio_not_found') return '当前账号无法读取这笔音频任务，请切回原账号。';
+  if (error === 'studio_audio_invalid') return '音频生成条件不完整，请核对模型和素材。';
   if (error === 'studio_video_account_changed') return '当前视频账号或凭据已更换，请切回原账号核对这批镜头。';
   if (error === 'studio_invalid_session') return '原对话已切换，请回到发起生成的会话核对。';
   if (error === 'studio_video_original_unavailable') return '原任务或视频状态已变化，请刷新制作任务后再试。';

@@ -20,6 +20,7 @@ import type { StudioAttachment, StudioEpisode, StudioProject, StudioQuestion } f
 import ChatMarkdown, { type ChatMarkdownLink } from '../chat/ChatMarkdown';
 import { StudioChatImagePreview, StudioChatMedia } from './StudioChatMedia';
 import { resolveStudioChatMedia, type StudioChatMediaSource } from './studioChatMediaSource';
+import { StudioAudioOrders } from './StudioAudioOrders';
 import StudioVideoSchedule from './StudioVideoSchedule';
 import StudioVideoBatchCard, { type StudioBatchNavigation } from './StudioVideoBatchCard';
 import StudioTaskModelSettings from './StudioTaskModelSettings';
@@ -453,6 +454,7 @@ export default function StudioAgentPanel({
             </article>{addBatchCards(turn.key)}</Fragment>
           );
         })}
+        {isOpen && sessionId && <StudioAudioOrders key={sessionId} scope={scope} session={sessionId} artifacts={artifacts ?? []} readOnly={readOnly} />}
       </div>
 
       {readingHistory && readingHistory.sessionId === sessionId && outcomeKey && outcomeKey !== readingHistory.outcomeKey &&

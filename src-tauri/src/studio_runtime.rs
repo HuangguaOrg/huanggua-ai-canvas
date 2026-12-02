@@ -356,6 +356,7 @@ fn start(app: &tauri::AppHandle) -> Result<Connection, String> {
         ("creative_profile.py", include_str!("../../runtime/studio/creative_profile.py")),
         ("original_story.md", include_str!("../../runtime/studio/original_story.md")),
         ("write_original_story.md", include_str!("../../runtime/studio/write_original_story.md")),
+        ("audio_workspace.py", include_str!("../../runtime/studio/audio_workspace.py")),
         ("workspace_api.py", include_str!("../../runtime/studio/workspace_api.py")),
         ("project_scope.py", include_str!("../../runtime/studio/project_scope.py")),
         ("legacy_merge.py", include_str!("../../runtime/studio/legacy_merge.py")),

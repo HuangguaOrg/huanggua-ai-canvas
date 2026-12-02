@@ -12,6 +12,7 @@ import { useTimelinePlayback } from './timeline/useTimelinePlayback';
 import { toStudioCssAspect } from './studioRatios';
 import Select from '../shared/Select';
 import ModalOverlay from '../shared/ModalOverlay';
+import StudioAudioGeneration from './StudioAudioGeneration';
 import StudioUpload from './StudioUpload';
 import { open } from '@tauri-apps/plugin-dialog';
 
@@ -52,6 +53,8 @@ export default function StudioTimeline({ scope, artifacts, onAsk }: { scope: Stu
       <button className="ui-btn ui-btn--sm" disabled={busy || !list.ready} onClick={() => { setName(`完整版 ${(list.data?.timelines.length ?? 0) + 1}`); setDialog('create'); }}>{t('新建时间线')}</button>
       {id && <><button className="ui-btn ui-btn--ghost ui-btn--sm" onClick={() => { setName(list.data?.timelines.find(x => x.id === id)?.name ?? ''); setDialog('rename'); }}>{t('重命名')}</button><button className="ui-btn ui-btn--ghost ui-btn--sm" onClick={() => { setName(`${list.data?.timelines.find(x => x.id === id)?.name} 副本`); setDialog('copy'); }}>{t('复制')}</button><button className="ui-btn ui-btn--ghost ui-btn--sm" onClick={() => setDialog('delete')}>{t('删除')}</button></>}
       <button className="ui-btn ui-btn--ghost ui-btn--sm" disabled={busy} onClick={refresh}>{t('刷新')}</button><button className="ui-btn ui-btn--ghost ui-btn--sm" onClick={onAsk}>{t('让 Agent 剪辑')}</button>
+      <StudioAudioGeneration key={scope.episodeId + '/' + (id ?? '')} scope={scope} artifacts={artifacts}
+        timeline={id && read.data ? { id, revision: read.data.revision, duration: read.data.duration } : undefined} onChange={refresh} />
       <StudioUpload scope={scope} kind="bgm" label="上传背景音乐" accept=".mp3,.wav,.m4a,.ogg" onComplete={refresh} />
     </div>
     {(message || list.error || read.error || media.error) && <p className="ui-alert m-3 text-xs" role="status">{t(message || list.error || read.error || media.error || '')}</p>}
