@@ -40,7 +40,7 @@ on:
       macos_runner:
         description: Apple Silicon 打包机镜像
         type: choice
-        default: macos-latest
+        default: macos-15
         options:
           - macos-latest
           - macos-15
