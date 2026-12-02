@@ -529,7 +529,7 @@ async def review_video_schedule(name, body, client, connect, prepare, read_bindi
     return result
 
 
-async def validate_desktop_shot(project_name, script_file, unit_id, inputs):
+async def validate_desktop_shot(project_name, script_file, unit_id, inputs, *, pricing_for=None):
     """Shared scheduler hook: retain required user-selected references for both desktop entry points."""
     from lib.project.project_manager import get_project_manager
     from lib.script.script_editor import resolve_items
@@ -566,9 +566,10 @@ async def validate_desktop_shot(project_name, script_file, unit_id, inputs):
             for frame in filter(None, frames):
                 path = safe_join(project_path, frame)
                 missing |= not path.is_file() or path.is_symlink()
-        return project, project_path, kind, item, model_ref.partition('/')[2], ref_settings.get('resolution'), missing
+        return project, project_path, kind, item, model_ref, ref_settings.get('resolution'), missing
 
-    project, path, kind, item, model, size, missing = await asyncio.to_thread(read_inputs)
+    project, path, kind, item, model_ref, size, missing = await asyncio.to_thread(read_inputs)
+    model = model_ref.partition('/')[2]
     if missing:
         return {'blockers': ['已绑定的画面或参考素材缺失，请恢复文件或重新选择。']}
     if kind == 'video_units':
@@ -587,7 +588,10 @@ async def validate_desktop_shot(project_name, script_file, unit_id, inputs):
         staging['blockers'].append('镜头时长与所选分辨率不兼容，请调整后再次检查。')
     if size:
         staging['targetResolution'] = size
-    return {'blockers': staging['blockers'], 'stagingSpec': staging}
+    checked = {'blockers': staging['blockers'], 'stagingSpec': staging}
+    if pricing_for and (pricing := pricing_for(model_ref, size)):
+        checked['platform_video_pricing'] = pricing
+    return checked
 
 
 async def workspace(name, body, client, checked, service, read_binding, write_binding):

@@ -18,6 +18,21 @@ const preview: VideoSchedulePreview = {
 };
 
 describe('本批预计费用', () => {
+  it('按渠道区间展示 H3 基础预估，兼容精确报价与部分缺价', () => {
+    const range = { unit_id: 'A', estimated_cost: { amount: null, amount_min: 1.50, amount_max: 1.65,
+      currency: 'CNY', basis: 'catalog_base' } };
+    const partial = { ...preview, video_quote: { units: [range] } };
+    expect(summarizeVideoEstimate(partial).text).toBe('已估 1/2 镜 基础费用 ¥1.50–¥1.65，其余费用待定');
+    const single = { ...partial, targets: [{ unit_id: 'A', status: 'ready' }] };
+    expect(summarizeVideoEstimate(single).text).toBe('预计基础费用 ¥1.50–¥1.65');
+    expect(summarizeVideoEstimate({ ...single, available_balance_cny: 1.6 }).lowBalance).toBe(true);
+    const mixed = { ...preview, video_quote: { units: [range, priced('B', 1, 'CNY')] } };
+    expect(summarizeVideoEstimate(mixed).text).toBe('预计基础费用 ¥2.50–¥2.65');
+    for (const max of [NaN, 1.49, Infinity]) {
+      const invalid = { ...range, estimated_cost: { ...range.estimated_cost, amount_max: max } };
+      expect(summarizeVideoEstimate({ ...single, video_quote: { units: [invalid] } }).text).toBe('本批暂无法估价');
+    }
+  });
   it('按展示单位估本批真正要生成的镜头，已有原片零新费用', () => {
     expect(summarizeVideoEstimate(preview).text).toBe('本批预计 ¥8.20');
     expect(summarizeVideoEstimate({ ...preview, targets: [{ unit_id: 'C', status: 'active' }] }).text).toBe('无新增生成费用');

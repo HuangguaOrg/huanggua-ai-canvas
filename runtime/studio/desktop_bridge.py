@@ -118,13 +118,18 @@ async def confirm_video_budget(name, batch_id, approval):
 
 engine_estimate_only = False
 if install_video_batch_approver:
+    from functools import partial
     from server.services.admission.shot_scheduling import VideoScheduleRequest, install_desktop_shot_validator
     engine_estimate_only = "billing_mode" in VideoScheduleRequest.model_fields
     from workspace_api import validate_desktop_shot
 
     install_video_batch_approver(confirm_video_budget, desktop_proof=video_confirmation_proof,
                                  account_scope_getter=lambda: video_account_scope)
-    install_desktop_shot_validator(validate_desktop_shot)
+    def pricing_for(model_ref, resolution):
+        if video_estimate_only and video_account_scope:
+            return video_specs.shot_pricing(model_ref, resolution, model_refs.get('video', {}), video_budget_display)
+
+    install_desktop_shot_validator(partial(validate_desktop_shot, pricing_for=pricing_for))
 
 account_checked = 0.0
 account_fingerprint = ""
@@ -231,7 +236,10 @@ async def connect_account(*, force=False, selected=None):
                         if admission:
                             budget_display = await video_admission.budget_display(remote)
                 video_specs.describe_legacy(entries, json.loads((ROOT / "huanggua-models.json").read_text(encoding="utf-8"))["models"])
-                services = {**services, "video": {**video, "catalog": entries, "video_admission_v1": admission is True}}
+                # A price refresh updates the next quote without reconfiguring the account's providers.
+                model_settings = {model: {k: v for k, v in entry.items() if k != 'base_unit_prices'}
+                                  for model, entry in entries.items()}
+                services = {**services, "video": {**video, "catalog": model_settings, "video_admission_v1": admission is True}}
             else:
                 video_account_scope = None
             image_service = services.get("image") or {}

@@ -4,7 +4,7 @@ import type { StudioBudgetDisplay } from './studioVideoBudget';
 
 export type VideoScheduleTarget = { unit_id: string; status: string; code?: string; detail?: string; from_shot?: string; model?: string; seconds?: number; video_budget?: StudioVideoBudget; inputs?: { from_shot: string; as: string }[];
   stagingSpec?: StudioStagingPrecheck };
-export type UnitQuote = { unit_id: string; script_duration_seconds?: number; request_duration_seconds?: number; estimated_cost?: {amount?: number; currency?: string};
+export type UnitQuote = { unit_id: string; script_duration_seconds?: number; request_duration_seconds?: number; estimated_cost?: {amount?: number | null; amount_min?: number; amount_max?: number; currency?: string; basis?: string};
   unpriced?: boolean };
 export interface VideoSchedulePreview {
   billing_mode?: string; available_balance_cny?: number;
@@ -37,15 +37,20 @@ export interface StudioScheduleProps {
   onPlan?: () => void; onDone?: () => void;
 }
 
-export function estimateShotCost(quote: UnitQuote | undefined, display?: StudioBudgetDisplay | null): number | null {
+type EstimateRange = { min: number; max: number };
+
+export function estimateShotCost(quote: UnitQuote | undefined, display?: StudioBudgetDisplay | null): EstimateRange | null {
   if (quote?.unpriced || !quote?.estimated_cost) return null;
-  const { amount, currency } = quote.estimated_cost;
-  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) return null;
-  if (currency === 'CNY' || currency === 'RMB') return amount;
+  const { amount, amount_min, amount_max, currency } = quote.estimated_cost;
+  const ranged = amount_min != null || amount_max != null;
+  const min = ranged ? amount_min : amount;
+  const max = ranged ? amount_max : amount;
+  if (typeof min !== 'number' || typeof max !== 'number' || !Number.isFinite(min)
+    || !Number.isFinite(max) || min < 0 || max < min) return null;
+  if (currency === 'CNY' || currency === 'RMB') return { min, max };
   if (currency !== 'USD' || !display || !['￥', '¥', 'CNY', 'RMB'].includes(display.symbol)) return null;
   const rate = Number(display.amount_per_usd);
-  const converted = amount * rate;
-  return Number.isFinite(converted) && Number.isFinite(rate) && rate > 0 ? converted : null;
+  return rate > 0 && Number.isFinite(max * rate) ? { min: min * rate, max: max * rate } : null;
 }
 
 const currencyFormat = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 8 });
@@ -53,16 +58,21 @@ export function yuan(value: number): string {
   return value > 0 && value < 1e-8 ? '< ¥0.00000001' : '¥' + currencyFormat.format(value);
 }
 
+export function yuanRange({ min, max }: EstimateRange): string {
+  return min === max ? yuan(min) : yuan(min) + '–' + yuan(max);
+}
+
 export function summarizeVideoEstimate(review: VideoSchedulePreview) {
   const chargeable = review.targets.filter(t => t.status === 'ready' || t.status === 'waiting_dependency');
   const quotes = new Map(review.video_quote?.units?.map(q => [q.unit_id, q]));
   const costs = chargeable.map(t => estimateShotCost(quotes.get(t.unit_id), review.budget_display)).filter(v => v !== null);
-  const total = costs.reduce((sum, value) => sum + value, 0);
+  const total = costs.reduce((sum, value) => ({ min: sum.min + value.min, max: sum.max + value.max }), { min: 0, max: 0 });
+  const basePrice = costs.length > 0 && chargeable.some(t => quotes.get(t.unit_id)?.estimated_cost?.basis === 'catalog_base');
   const text = !chargeable.length ? '无新增生成费用'
     : !costs.length ? '本批暂无法估价'
-    : costs.length === chargeable.length ? '本批预计 ' + yuan(total)
-    : `已估 ${costs.length}/${chargeable.length} 镜 ${yuan(total)}，其余费用待定`;
+    : costs.length === chargeable.length ? (basePrice ? '预计基础费用 ' : '本批预计 ') + yuanRange(total)
+    : `已估 ${costs.length}/${chargeable.length} 镜 ${basePrice ? '基础费用 ' : ''}${yuanRange(total)}，其余费用待定`;
   const available = review.available_balance_cny;
-  const lowBalance = typeof available === 'number' && Number.isFinite(available) && costs.length > 0 && total > available;
-  return { chargeable, quotes, text, lowBalance };
+  const lowBalance = typeof available === 'number' && Number.isFinite(available) && costs.length > 0 && total.max > available;
+  return { chargeable, quotes, text, lowBalance, basePrice };
 }

@@ -3,7 +3,7 @@ import { pollStudioExecutions } from '../../services/studioExecutionService';
 import { studioWorkspace, workspaceError } from '../../services/studioWorkspaceService';
 import { Feedback } from './StudioProductionSetup';
 import StudioStagingNotice from './StudioStagingNotice';
-import { actionLabels, estimateShotCost, problemLabels, summarizeVideoEstimate, yuan, type StudioScheduleProps, type VideoSchedulePreview } from './studioVideoScheduleModel';
+import { actionLabels, estimateShotCost, problemLabels, summarizeVideoEstimate, yuanRange, type StudioScheduleProps, type VideoSchedulePreview } from './studioVideoScheduleModel';
 
 /** Requesting an estimate is read-only. Only an explicit click can commit a batch. */
 export default function StudioVideoEstimate({ scope, ids, force = false, pending, disabled, label, onPlan, onDone, sessionId }: StudioScheduleProps & { sessionId: string | null }) {
@@ -82,6 +82,7 @@ export default function StudioVideoEstimate({ scope, ids, force = false, pending
     {!submitted && <>
       {estimate && preview ? <>
         <p className="text-sm font-semibold">{estimate.text}</p>
+        {estimate.basePrice && <p className="text-canvas-text-secondary">实际费用按接单渠道、素材和生成用量结算。</p>}
         {estimate.lowBalance && <p role="status">当前余额可能不足，已接单镜头会继续生成。</p>}
         {selection.force && estimate.chargeable.length > 0 && <p>将重新生成所选镜头，保留已有视频。</p>}
         <details open={(!!pending && preview.targets.length <= 2) || undefined}><summary className="cursor-pointer text-canvas-text-secondary">镜头与费用明细 · {preview.targets.length} 镜</summary>
@@ -91,7 +92,7 @@ export default function StudioVideoEstimate({ scope, ids, force = false, pending
             const cost = estimateShotCost(quote, preview.budget_display);
             const source = row.code === 'confirmation_required' ? row.from_shot : null;
             return <li key={row.unit_id} className="space-y-1 py-1.5">
-              <div className="flex flex-wrap items-baseline justify-between gap-1"><strong>{row.unit_id}</strong><span>{actionLabels[row.status] ?? '待核对'}{seconds ? ` · ${seconds} 秒` : ''}{cost !== null && estimate.chargeable.includes(row) ? ' · ' + yuan(cost) : ''}</span></div>
+              <div className="flex flex-wrap items-baseline justify-between gap-1"><strong>{row.unit_id}</strong><span>{actionLabels[row.status] ?? '待核对'}{seconds ? ` · ${seconds} 秒` : ''}{cost !== null && estimate.chargeable.includes(row) ? ' · ' + yuanRange(cost) : ''}</span></div>
               {row.detail || row.code ? <p>{row.detail ?? problemLabels[row.code!] ?? row.code}</p> : null}
               {source && selection.ids && !selection.ids.includes(source) && <button type="button" className="ui-btn ui-btn--sm" disabled={busy} onClick={() => includeSource(source)}>将 {source} 加入本次生成</button>}
               {row.stagingSpec && <StudioStagingNotice precheck={row.stagingSpec} />}

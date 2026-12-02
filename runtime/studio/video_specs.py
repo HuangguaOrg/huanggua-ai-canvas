@@ -31,7 +31,25 @@ def entry(row):
     variants = row.get("input_variants")
     if isinstance(variants, list) and 0 < len(variants) <= 256:
         result["input_variants"] = variants
+    prices = row.get("base_unit_prices")
+    if isinstance(prices, list) and len(prices) <= 2048 and all(isinstance(p, dict) for p in prices):
+        result["base_unit_prices"] = [
+            {k: p.get(k) for k in ("spec", "unit", "min", "max")} for p in prices
+        ]
     return result
+
+
+def shot_pricing(model_ref, size, authorized_refs, display):
+    model = model_ref.partition('/')[2]
+    spec = catalog.get(model)
+    if not spec or authorized_refs.get(model) != model_ref or spec.get('spec_status') != 'available':
+        return None
+    if size not in spec['seconds_by_resolution']:
+        return None
+    facts = {'model_id': model, 'resolution': size, 'base_unit_prices': spec.get('base_unit_prices', [])}
+    if display and display['symbol'] in ('￥', '¥', 'CNY', 'RMB'):
+        facts['cny_per_usd'] = display['amount_per_usd']
+    return facts
 
 
 async def fetch(remote, service, selected=None):

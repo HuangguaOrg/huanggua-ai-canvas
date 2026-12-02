@@ -44,6 +44,23 @@ class VideoCatalogTest(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ValueError, 'studio_video_specs_unavailable'):
                     specs.resolution(result['new/public'])
 
+    def test_quote_uses_only_the_active_account_provider_and_resolution(self):
+        model = self.row['id']
+        ref = 'custom-3/' + model
+        refs = {model: ref}
+        prices = [{'unit': 'second', 'spec': '1080p', 'min': 0.30, 'max': 0.33}]
+        row = specs.entry({**self.row, 'base_unit_prices': prices})
+        display = {'symbol': '￥', 'amount_per_usd': '1'}
+        with patch.dict(specs.catalog, {model: row}):
+            self.assertEqual(specs.shot_pricing(ref, '1080p', refs, display),
+                             {'resolution': '1080p', 'model_id': model, 'base_unit_prices': prices, 'cny_per_usd': '1'})
+            self.assertIsNone(specs.shot_pricing('custom-4/' + model, '1080p', refs, display))
+            self.assertIsNone(specs.shot_pricing(ref, '720p', refs, display))
+            self.assertIsNone(specs.shot_pricing(ref, '1080p', {}, display))
+            self.assertNotIn('cny_per_usd', specs.shot_pricing(ref, '1080p', refs, None))
+        with patch.dict(specs.catalog, {model: specs.entry(self.row)}):
+            self.assertEqual(specs.shot_pricing(ref, '1080p', refs, display)['base_unit_prices'], [])
+
     async def test_removed_tier_fails_before_media_submission(self):
         paths = []
         def handle(req):
