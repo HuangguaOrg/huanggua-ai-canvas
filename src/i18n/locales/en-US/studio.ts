@@ -1,4 +1,6 @@
 const studio: Record<string, string> = {
+  "正在处理": "Working",
+  "处理过程": "Activity",
   "语音模型": "Speech models",
   "音乐模型": "Music models",
   "Agent 自动选择": "Let the Agent choose",

@@ -31,6 +31,8 @@ export type StudioChatTurn =
       key: string;
       entryIds?: string[];
       actionSteps: StudioToolStep[];
+      thinking: string[];
+      thinkingActive?: boolean;
       plumbingHint: string | null;
       blocks: StudioAssistantBlock[];
       isActivelyWorking: boolean;
@@ -284,7 +286,7 @@ export function groupStudioChatTurns(
   const flushAssistant = () => {
     const cur = box.current;
     if (!cur) return;
-    if (cur.actionSteps.length > 0 || cur.blocks.length > 0) {
+    if (cur.actionSteps.length > 0 || cur.blocks.length > 0 || cur.thinking.length > 0) {
       turns.push(cur);
     }
     box.current = null;
@@ -293,10 +295,12 @@ export function groupStudioChatTurns(
 
   const ensureAssistant = (seedKey: string): StudioAssistantTurn => {
     if (!box.current) {
+      const preceding = turns.at(-1);
       box.current = {
         kind: 'assistant',
-        key: seedKey,
+        key: preceding?.kind === 'user' ? `answer:${preceding.key}` : seedKey,
         actionSteps: [],
+        thinking: [],
         plumbingHint: null,
         blocks: [],
         isActivelyWorking: false,
@@ -320,7 +324,7 @@ export function groupStudioChatTurns(
         const hasLaterAssistant = entries.slice(i + 1).some(later => later.role !== 'user' && later.type !== 'user');
         if (hasLaterAssistant && box.current) {
           box.current.blocks = box.current.blocks.filter(b => b.type !== 'text' || b.isError);
-          if (!box.current.actionSteps.length && !box.current.blocks.length) {
+          if (!box.current.actionSteps.length && !box.current.blocks.length && !box.current.thinking.length) {
             box.current = null;
           }
         }
@@ -383,6 +387,8 @@ export function groupStudioChatTurns(
             count: 1,
           });
         }
+      } else if (block.type === 'thinking' && block.text?.trim()) {
+        assistantTurn.thinking.push(block.text.trim());
       } else if (block.type === 'image' && block.url) {
         assistantTurn.blocks.push({ type: 'image', url: block.url });
       } else if (block.type === 'text' && block.text?.trim()) {
@@ -395,15 +401,16 @@ export function groupStudioChatTurns(
     }
   }
 
-  // Attach live streaming draft blocks directly into the active assistant turn.
-  const draftTexts = (draft?.content ?? [])
-    .filter(b => b.type === 'text' && b.text?.trim())
-    .map(b => b.text!.trim());
-
-  if (draftTexts.length > 0) {
-    const activeTurn = ensureAssistant('assistant-live-draft');
-    for (const text of draftTexts) {
-      activeTurn.blocks.push({ type: 'text', text, isDraft: true });
+  for (const block of draft?.content ?? []) {
+    if (!block.text?.trim()) continue;
+    if (block.type === 'text') {
+      const turn = ensureAssistant('assistant-live-draft');
+      turn.blocks.push({ type: 'text', text: block.text, isDraft: true });
+      turn.thinkingActive = false;
+    } else if (block.type === 'thinking') {
+      const turn = ensureAssistant('assistant-live-draft');
+      turn.thinking.push(block.text);
+      turn.thinkingActive = true;
     }
   }
 
@@ -417,14 +424,10 @@ export function groupStudioChatTurns(
       turns.push(cur);
       box.current = null;
     } else if (turns.at(-1)?.kind === 'user') {
-      turns.push({
-        kind: 'assistant',
-        key: 'assistant-working',
-        actionSteps: [],
-        plumbingHint: lastPlumbing,
-        blocks: [],
-        isActivelyWorking: true,
-      });
+      const turn = ensureAssistant('assistant-working');
+      turn.plumbingHint = lastPlumbing;
+      turn.isActivelyWorking = true;
+      turns.push(turn);
     }
   } else {
     flushAssistant();

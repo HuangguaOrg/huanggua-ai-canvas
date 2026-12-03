@@ -36,6 +36,16 @@ describe('studioChatFormatter', () => {
     });
   });
 
+  it('keeps a response stable while its reasoning and text draft become the authoritative reply', () => {
+    const entries: StudioEntry[] = [{ uuid: 'user-1', type: 'user', content: [{ type: 'text', text: '继续' }] }];
+    const draft = { content: [{ type: 'thinking', text: '读取剧本' }, { type: 'text', text: '已读取' }] };
+    const preview = groupStudioChatTurns(entries, draft, true)[1];
+    const final = groupStudioChatTurns([...entries, { uuid: 'assistant-1', type: 'assistant', content: draft.content }], null, false)[1];
+    expect(preview).toMatchObject({ key: final.key, isActivelyWorking: true, thinkingActive: false, thinking: ['读取剧本'],
+      blocks: [{ type: 'text', text: '已读取', isDraft: true }] });
+    expect(final).toMatchObject({ isActivelyWorking: false, thinking: ['读取剧本'], blocks: [{ type: 'text', text: '已读取' }] });
+  });
+
   it('filters stream-cutoff retry prompts and drops truncated partial assistant text before retry', () => {
     const entries: StudioEntry[] = [
       {

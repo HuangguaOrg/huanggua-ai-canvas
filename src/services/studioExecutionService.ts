@@ -1,6 +1,6 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store/useAppStore';
-import type { StudioArtifact, StudioEpisode, StudioExecution } from '../types/studio';
+import type { StudioArtifact, StudioChatFrame, StudioEpisode, StudioExecution } from '../types/studio';
 import { studioTargets } from './studioTaskModels';
 import { importStudioArtifact, isStudioArtifactAvailable } from './fileService';
 
@@ -17,6 +17,15 @@ function studioPayload(operation: string, payload: Record<string, unknown>) {
 export function studioRequest<T>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
   return invoke<T>('studio_request', { operation, payload: studioPayload(operation, payload) });
 }
+export function streamStudioChat(streamId: string, payload: Record<string, unknown>, receive: (frame: StudioChatFrame) => void) {
+  const channel = new Channel<StudioChatFrame>(receive);
+  return invoke<void>('studio_chat_stream', { streamId, payload: studioPayload('chat_stream', payload), onEvent: channel });
+}
+
+export function stopStudioChat(streamId: string) {
+  return invoke<void>('studio_stop_chat_stream', { streamId });
+}
+
 export function studioError(error: unknown): string {
   return typeof error === 'string' && /^studio_[a-z_]+$/.test(error) ? error : 'studio_execution_failed';
 }
@@ -39,6 +48,7 @@ export async function pollStudioExecutions(options?: { retryImports?: boolean; h
       if (!isCurrent()) return;
       const key = `${project.id}/${episode.id}`;
       try {
+        const sessionAtStart = useAppStore.getState().studioExecutions[key]?.sessionId;
         const result = await studioRequest<StudioExecution>('poll', { projectId: project.id, episodeId: episode.id, historyLimit: useAppStore.getState().studioHistoryLimits?.[key] ?? 100 });
         if (!isCurrent()) return;
         while (result.artifactCursor) {
@@ -63,6 +73,8 @@ export async function pollStudioExecutions(options?: { retryImports?: boolean; h
           } catch { artifact.importError = true; }
         }
         if (!isCurrent()) return;
+        const currentSession = useAppStore.getState().studioExecutions[key]?.sessionId;
+        if (currentSession !== sessionAtStart && result.sessionId !== currentSession) continue;
         useAppStore.getState().updateStudioExecution(key, result);
         if (options?.historyOnly) continue;
         const latest = useAppStore.getState();
@@ -116,7 +128,7 @@ export async function submitStudio(projectId: string, episodeId: string, selecte
   await state.saveStudio();
   if (useAppStore.getState().studioSave === 'error') throw 'studio_save_failed';
   if (useAppStore.getState().studioEpoch !== epoch) throw 'studio_connection_lost';
-  const result = await studioRequest<{ status: string; error?: string; requestId?: string }>('run', payload);
+  const result = await studioRequest<{ status: string; error?: string; requestId?: string; session_id?: string; project?: string }>('run', payload);
   if (useAppStore.getState().studioEpoch !== epoch) throw 'studio_connection_lost';
   if (result.status === 'deferred' && result.requestId === submission.requestId) {
     useAppStore.getState().setStudioSubmission(projectId, episodeId, { ...submission, waitingForIdle: true });
@@ -137,6 +149,19 @@ export async function submitStudio(projectId: string, episodeId: string, selecte
     throw result.error ?? 'studio_execution_failed';
   }
   if (result.status !== 'accepted') throw 'studio_submission_uncertain';
-  useAppStore.getState().acknowledgeStudioSubmission(projectId, episodeId, submission.requestId, submission.brief);
+  const current = useAppStore.getState();
+  const key = projectId + '/' + episodeId;
+  const previous = current.studioExecutions[key];
+  if (result.session_id && result.project) {
+    // The bridge has already bound the session. The visible panel can now subscribe
+    // without waiting for a different project's task and artifact imports.
+    current.updateStudioExecution(key, previous?.sessionId === result.session_id ? { ...previous, status: 'running' } : {
+      project: result.project, sessionId: result.session_id, status: 'running',
+      entries: [], questions: [],
+      artifacts: previous?.project === result.project ? previous.artifacts : [],
+      tasks: previous?.project === result.project ? previous.tasks : [],
+    });
+  }
+  current.acknowledgeStudioSubmission(projectId, episodeId, submission.requestId, submission.brief);
   await pollStudioExecutions();
 }

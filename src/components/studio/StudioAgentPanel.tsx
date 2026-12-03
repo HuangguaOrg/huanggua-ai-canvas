@@ -4,7 +4,6 @@ import {
   Bot,
   Check,
   ChevronDown,
-  ChevronRight,
   ImagePlus,
   Loader2,
   PanelRightClose,
@@ -30,12 +29,12 @@ import StudioAttachments, { type AttachmentHandle } from './StudioAttachments';
 import StudioMessageQueue from './StudioMessageQueue';
 import { studioWorkspace, workspaceError } from '../../services/studioWorkspaceService';
 import { useWorkspaceQuery } from './useWorkspaceQuery';
+import { useStudioChatStream } from './useStudioChatStream';
+import StudioChatProcess from './StudioChatProcess';
 import { hasProjectStyleConfigured } from './styleTemplates';
 import {
   formatStudioTaskType, productionStatusLabel, studioTaskCounts,
   groupStudioChatTurns,
-  summarizeActionSteps,
-  type StudioToolStep,
 } from './studioChatFormatter';
 
 const QUICK_PROMPTS = [
@@ -171,14 +170,16 @@ export default function StudioAgentPanel({
   const needsVariant = studioModelKinds.some(kind => available[kind].length && !selected[kind]);
   const selectionIssue = !targets.length ? '请先选择本次制作的分集。' : mixed.length ? '所选分集的模型不同，请在模型设置中统一。'
     : missing ? '原模型或档位已下架，请重新选择。' : needsVariant ? '当前目录仅有特殊档位，请在模型设置中选档。' : '';
-  const running = state.execution?.status === 'running' || Boolean(state.submitting);
+  const live = useStudioChatStream(scope, sessionId, state.historyLimit,
+    isOpen && state.connection === 'ready' && !state.execution?.supersededBy);
+  const preparing = state.submitting && (!live || episode.submission);
+  const running = (live?.status ?? state.execution?.status) === 'running' || Boolean(preparing);
   const tasks = state.execution?.tasks ?? [];
   const { active: activeTasks, completed: succeededTasksCount, total, showVideoLabel } = studioTaskCounts(tasks);
-  const entries = useMemo(() => state.execution?.entries ?? [], [state.execution?.entries]);
-  const turns = useMemo(
-    () => groupStudioChatTurns(entries, state.execution?.draft, running),
-    [entries, state.execution?.draft, running],
-  );
+  const reportedEntries = live?.entries ?? state.execution?.entries;
+  const entries = useMemo(() => reportedEntries ?? [], [reportedEntries]);
+  const draft = live ? live.draft : state.execution?.draft;
+  const turns = useMemo(() => groupStudioChatTurns(entries, draft, running), [entries, draft, running]);
 
   const batchFiles = useMemo(() => new Map(artifacts?.map(file => [file.id, file])), [artifacts]);
   const pending = state.execution?.pendingVideo;
@@ -344,7 +345,7 @@ export default function StudioAgentPanel({
           </div>
         )}
 
-        {state.execution?.hasOlder &&
+        {(live?.hasOlder ?? state.execution?.hasOlder) &&
           (state.historyLimit < 1000 ? (
             <div className="flex justify-center">
               <button
@@ -410,7 +411,7 @@ export default function StudioAgentPanel({
           const showStandaloneThinking =
             turn.isActivelyWorking &&
             !(estimatePending?.anchorEntryId && turnKeys.get(estimatePending.anchorEntryId) === turn.key) &&
-            turn.actionSteps.length === 0 &&
+            turn.actionSteps.length === 0 && turn.thinking.length === 0 &&
             !turn.blocks.some(b => b.type === 'text' && b.isDraft);
 
           return (
@@ -420,12 +421,10 @@ export default function StudioAgentPanel({
                 <span>{t('黄瓜 AI')}</span>
               </div>
 
-              {turn.actionSteps.length > 0 && (
-                <AssistantStepGroup
-                  steps={turn.actionSteps}
-                  active={turn.isActivelyWorking && turn.blocks.length === 0}
-                />
-              )}
+              <StudioChatProcess
+                steps={turn.actionSteps} thinking={turn.thinking}
+                active={turn.isActivelyWorking} thinkingActive={turn.thinkingActive}
+              />
 
               {turn.blocks.map((block, idx) => {
                 if (block.type === 'image') {
@@ -726,64 +725,6 @@ export default function StudioAgentPanel({
         onClose={() => setImagePreview(undefined)}
       />
     </aside>
-  );
-}
-
-function AssistantStepGroup({ steps, active }: { steps: StudioToolStep[]; active: boolean }) {
-  const [expanded, setExpanded] = useState(false);
-
-  if (steps.length === 1) {
-    const only = steps[0];
-    return (
-      <div className="studio-step-pill">
-        {active ? (
-          <Loader2 size={11} className="shrink-0 animate-spin text-[var(--brand-light)]" />
-        ) : (
-          <Check size={11} className="shrink-0 text-[var(--success-text)]" />
-        )}
-        <span className="truncate">
-          {only.label}
-          {only.count > 1 ? ` ×${only.count}` : ''}
-        </span>
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-1.5">
-      <button
-        type="button"
-        className="studio-step-pill text-left"
-        aria-expanded={expanded}
-        onClick={() => setExpanded(v => !v)}
-      >
-        {active ? (
-          <Loader2 size={11} className="shrink-0 animate-spin text-[var(--brand-light)]" />
-        ) : (
-          <Check size={11} className="shrink-0 text-[var(--success-text)]" />
-        )}
-        <span className="min-w-0 flex-1 truncate">
-          {active ? `正在执行 · ${steps.at(-1)?.label}` : `已完成 ${steps.length} 步 · ${summarizeActionSteps(steps)}`}
-        </span>
-        {expanded ? <ChevronDown size={11} className="shrink-0" /> : <ChevronRight size={11} className="shrink-0" />}
-      </button>
-      {expanded && (
-        <ol className="space-y-1 rounded-lg border border-canvas-border bg-canvas-card/40 px-3 py-2 text-[11px] text-canvas-text-secondary">
-          {steps.map((step, i) => {
-            const isCurrent = active && i === steps.length - 1;
-            return (
-              <li key={step.key} className="flex items-center gap-2">
-                <span className="w-4 shrink-0 tabular-nums text-canvas-text-muted">{i + 1}.</span>
-                <span className={`min-w-0 flex-1 truncate ${isCurrent ? 'font-medium text-canvas-text' : ''}`}>
-                  {step.label}
-                  {step.count > 1 ? ` ×${step.count}` : ''}
-                </span>
-              </li>
-            );
-          })}
-        </ol>
-      )}
-    </div>
   );
 }
 

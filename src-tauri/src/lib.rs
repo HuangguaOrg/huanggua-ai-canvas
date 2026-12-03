@@ -1920,6 +1920,8 @@ pub fn run() {
         .plugin(canvas_input::init())
         .invoke_handler(tauri::generate_handler![
             studio_runtime::studio_request,
+            studio_runtime::studio_chat_stream,
+            studio_runtime::studio_stop_chat_stream,
             studio_runtime::studio_import_artifact,
             default_project_storage::get_default_project_data_root,
             native_project_media::claim_native_project_media_root,

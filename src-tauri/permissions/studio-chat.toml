@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-studio-chat-stream"
+description = "Allows the local main window to subscribe to a bound short-drama conversation."
+commands.allow = ["studio_chat_stream", "studio_stop_chat_stream"]
