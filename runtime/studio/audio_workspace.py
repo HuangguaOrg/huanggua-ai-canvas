@@ -6,7 +6,8 @@ from decimal import Decimal, InvalidOperation
 import httpx
 
 ORIGIN = "https://huanggua.my"
-ACTIONS = {"audio_catalog", "audio_narration_units", "audio_preview", "audio_orders", "audio_confirm", "audio_place"}
+ACTIONS = {"audio_catalog", "audio_model_preference", "audio_narration_units", "audio_preview", "audio_orders",
+           "audio_confirm", "audio_place", "audio_batch_confirm", "audio_batch_decline"}
 
 
 async def negotiate(remote, service, valid_key):
@@ -48,11 +49,20 @@ async def negotiate(remote, service, valid_key):
     return {"base_url": ORIGIN, "api_key": service["api_key"], "catalog": catalog if enabled else []}
 
 
-async def workspace(engine, manager, name, body, session, assistant):
+async def workspace(engine, manager, name, body, session, assistant, *, batches=None):
     action = body["action"]
-    episode = body["_episode"]
     if action == "audio_catalog":
         return await engine.audio_catalog(manager, name)
+    if action == "audio_model_preference":
+        data = body.get("data")
+        if not isinstance(data, dict) or set(data) != {"kind", "model"} or data["kind"] not in ("speech", "music"):
+            raise ValueError("studio_invalid_request")
+        model = data["model"]
+        if model is not None and (not isinstance(model, str) or not 0 < len(model) <= 256
+                                  or model.strip() != model or not model.isprintable()):
+            raise ValueError("studio_invalid_request")
+        return await engine.set_audio_model_preference(manager, name, data["kind"], model)
+    episode = body["_episode"]
     if not isinstance(episode, int) or episode < 1:
         if action == "audio_orders":
             return {"orders": []}
@@ -66,6 +76,15 @@ async def workspace(engine, manager, name, body, session, assistant):
         meta = await assistant.get_session(session)
         if not meta or meta.project_name != name or (meta.superseded_by and action != "audio_orders"):
             raise ValueError("studio_invalid_session")
+    if action in {"audio_batch_confirm", "audio_batch_decline"}:
+        data = body.get("data") or {}
+        if not session or expected != session:
+            raise ValueError("studio_invalid_session")
+        if set(data) != {"origin_session"} or not isinstance(body.get("id"), str) or not body["id"]:
+            raise ValueError("studio_invalid_request")
+        if action == "audio_batch_decline":
+            return await batches.audio_batch_decline(manager, name, body["id"], session_id=session)
+        return await batches.audio_batch_confirm(manager, name, body["id"], session_id=session)
     if action == "audio_preview":
         payload = dict(body.get("data") or {})
         payload.pop("origin_session", None)
@@ -79,6 +98,10 @@ async def workspace(engine, manager, name, body, session, assistant):
                                       order_id=None if action == "audio_orders" else body.get("id"))
     scoped = [row for row in orders["orders"] if row.get("episode") == episode and row.get("session_id") in visible_sessions]
     if action == "audio_orders":
+        if chat_history:
+            # A chat can own one production batch spanning more than its opening episode.
+            result = await batches.audio_batches(manager, name, session_id=session, refresh=not meta.superseded_by)
+            return {"orders": scoped, "batches": result["batches"]}
         return {"orders": scoped}
     order_id = body.get("id")
     if not any(order["id"] == order_id for order in scoped):

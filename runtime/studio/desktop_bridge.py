@@ -85,7 +85,7 @@ def read_secret(self, value, dialect):
 protected_secret.ProtectedCredential.process_bind_param = store_secret
 protected_secret.ProtectedCredential.process_result_value = read_secret
 
-from server.services import audio_generation
+from server.services import audio_batch, audio_generation
 from server.app import app
 import server.app as engine_app
 from account_worker import AccountBoundGenerationWorker
@@ -537,7 +537,7 @@ async def desktop_operation(operation: str, request: Request):
             # Audio orders own their receipt locks. A slow download must not block chat
             # or unrelated edits behind the project's general-purpose workspace lock.
             return await audio_workspace.workspace(audio_generation, get_project_manager(), name, body,
-                read_binding(body['_binding']).get('session_id'), get_assistant_service())
+                read_binding(body['_binding']).get('session_id'), get_assistant_service(), batches=audio_batch)
         if operation == "workspace":
             from workspace_api import SCHEDULE_ACTIONS, review_video_schedule, workspace
             async with run_locks.setdefault(name, asyncio.Lock()):
