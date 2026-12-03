@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import StudioAudioBatchCard, { type StudioAudioBatch } from './StudioAudioBatchCard';
 import { useT } from '../../i18n';
 import { pollStudioExecutions } from '../../services/studioExecutionService';
 import { studioWorkspace, workspaceError, type StudioScope } from '../../services/studioWorkspaceService';
@@ -11,6 +12,7 @@ export interface AudioOrder {
   model: string;
   display_name?: string;
   enable_narration?: boolean;
+  episode?: number;
   status: 'preview' | 'awaiting_confirmation' | 'pending' | 'completed' | 'failed';
   prompt?: string;
   unit_id?: string;
@@ -27,6 +29,8 @@ export interface AudioOrder {
   error?: string;
   needs_manual_review?: boolean;
   placed?: unknown;
+  placement_review_required?: boolean;
+  placement_error?: string;
 }
 
 interface Props {
@@ -100,9 +104,16 @@ export function StudioAudioOrderCard({ order, scope, artifacts, timeline, readOn
 }
 
 export function StudioAudioOrders(props: Props) {
-  const query = useWorkspaceQuery<{ orders: AudioOrder[] }>(props.scope, 'audio_orders', props.session);
-  const orders = query.data?.orders ?? [];
-  return <AudioOrderList {...props} orders={orders} onChange={() => { query.refresh(); props.onChange?.(); }} />;
+  const t = useT();
+  const query = useWorkspaceQuery<{ orders: AudioOrder[]; batches?: StudioAudioBatch[] }>(props.scope, 'audio_orders', props.session);
+  const session = props.session;
+  const refresh = () => { query.refresh(); props.onChange?.(); };
+  return <>
+    {session && query.data?.batches?.map(batch => <StudioAudioBatchCard key={batch.id} batch={batch}
+      scope={props.scope} session={session} artifacts={props.artifacts} readOnly={props.readOnly} refresh={refresh} />)}
+    <AudioOrderList {...props} orders={query.data?.orders ?? []} onChange={refresh} />
+    {query.error && <p role="alert" className="text-xs">{t(query.error)}</p>}
+  </>;
 }
 
 export function AudioOrderList({ orders, ...props }: Props & { orders: AudioOrder[] }) {
