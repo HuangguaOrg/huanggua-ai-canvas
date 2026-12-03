@@ -449,6 +449,95 @@ def agent_failure_message(failure: object, secrets: tuple[str, ...] = ()) -> str
     return '本轮执行失败，请重试。'
 
 
+def _reasoning_text(text: str, secrets: tuple[str, ...]) -> str:
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, '[REDACTED]')
+    return re.sub(r'\b(?:sk|key|token)-[A-Za-z0-9_.-]+', '[REDACTED]', text, flags=re.IGNORECASE)[:12000].strip()
+
+
+def normalize_chat_draft(draft, secrets):
+    if not isinstance(draft, dict) or draft.get('parent_tool_use_id'):
+        return None
+    blocks = []
+    for block in draft.get('content') or ():
+        if not isinstance(block, dict):
+            continue
+        kind = block.get('type')
+        if kind == 'text':
+            text = str(block.get('text') or '')
+            for secret in secrets:
+                if secret:
+                    text = text.replace(secret, '[REDACTED]')
+            text = text[:30000]
+        elif kind == 'thinking':
+            text = _reasoning_text(str(block.get('thinking') or ''), secrets)
+        else:
+            continue
+        if text.strip():
+            blocks.append({'type': kind, 'text': text})
+    return {'content': blocks} if blocks else None
+
+
+async def studio_chat_frames(service, session_id, meta, limit, current, redactions):
+    """Convert the engine's event stream into small, display-only desktop frames."""
+    import asyncio
+    from contextlib import aclosing, suppress
+
+    initial = await service.list_session_entries(session_id, meta=meta)
+    entries = initial['entries']
+    status = initial['status']
+    cursor = max((entry['seq'] for entry in entries if isinstance(entry.get('seq'), int)), default=-1)
+    history_changed = True
+    frame_due = 0.0
+    last_view = None
+    loop = asyncio.get_running_loop()
+    async with aclosing(service.stream_entry_events(session_id, meta=meta, after_seq=cursor)) as events:
+        pending = asyncio.create_task(anext(events, None))
+        try:
+            while True:
+                if frame_due is not None and loop.time() >= frame_due:
+                    if not current():
+                        return
+                    draft = service.session_manager.get_draft_state(session_id)['draft'] if status == 'running' else None
+                    view = {'sessionId': session_id, 'status': status, 'draft': normalize_chat_draft(draft, redactions())}
+                    if history_changed:
+                        history = normalize_session_entries(entries, redactions())
+                        yield {**view, 'entries': history[-limit:], 'hasOlder': len(history) > limit}
+                    elif view != last_view:
+                        yield view
+                    last_view = view
+                    frame_due = None
+                    history_changed = False
+                timeout = 15 if frame_due is None else max(0, frame_due - loop.time())
+                if not (await asyncio.wait((pending,), timeout=timeout))[0]:
+                    if frame_due is None:
+                        if not current():
+                            return
+                        yield None  # Keep idle connections detectable without re-reading history.
+                    continue
+                event = pending.result()
+                if event is None:
+                    return
+                pending = asyncio.create_task(anext(events, None))
+                if event.event == 'entry':
+                    entries.append(event.data)
+                    history_changed = True
+                elif event.event == 'status':
+                    status = event.data['status']
+                elif event.event == 'delta':
+                    if event.data.get('parent_tool_use_id') or event.data.get('delta_type') == 'input_json_delta':
+                        continue
+                elif event.event != 'draft':
+                    continue
+                if frame_due is None:
+                    frame_due = loop.time() + 0.06
+        finally:
+            pending.cancel()
+            with suppress(asyncio.CancelledError):
+                await pending
+
+
 def normalize_session_entries(raw_entries: list[dict], secrets: tuple[str, ...] = ()) -> list[dict]:
     normalized: list[dict] = []
     total = len(raw_entries)
@@ -522,6 +611,10 @@ def normalize_session_entries(raw_entries: list[dict], secrets: tuple[str, ...] 
                     cleaned_asst = _redact_text(raw_text.strip(), secrets)
                     if cleaned_asst:
                         blocks.append({'type': 'text', 'text': cleaned_asst})
+            elif btype == 'thinking' and entry_type == 'assistant':
+                text = _reasoning_text(str(block.get('thinking') or ''), secrets)
+                if text:
+                    blocks.append({'type': 'thinking', 'text': text})
             elif btype == 'tool_use':
                 tool_name = str(block.get('name', '')).strip()
                 if not tool_name:

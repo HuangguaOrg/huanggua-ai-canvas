@@ -280,15 +280,20 @@ pub fn prepare_in_background(app: &tauri::AppHandle) {
 #[derive(Clone)]
 struct Connection { port: u16, token: String, stop: mpsc::Sender<()>, stopped: Arc<AtomicBool> }
 #[derive(Default)]
-pub struct StudioRuntime(Mutex<Option<Connection>>);
+pub struct StudioRuntime(
+    Mutex<Option<Connection>>,
+    Mutex<Option<(String, tokio::sync::oneshot::Sender<()>)>>,
+);
 fn caller(webview: &Webview) -> Result<(), String> {
     if webview.label() != "main" { return Err("studio_main_window_required".into()); }
     crate::path_policy::ensure_local_frontend_caller(webview)
 }
 pub fn shutdown(app: &tauri::AppHandle) {
+    if let Ok(mut stream) = app.state::<StudioRuntime>().1.lock() { stream.take(); }
     if let Some(connection) = app.state::<StudioRuntime>().0.lock().unwrap().take() { let _ = connection.stop.send(()); }
 }
 pub fn shutdown_for_update(app: &tauri::AppHandle) -> Result<(), String> {
+    if let Ok(mut stream) = app.state::<StudioRuntime>().1.lock() { stream.take(); }
     let connection = app.state::<StudioRuntime>().0.lock().map_err(|_| "studio_runtime_failed")?.take();
     if let Some(connection) = connection {
         let _ = connection.stop.send(());
@@ -486,6 +491,86 @@ pub async fn studio_request(app: tauri::AppHandle, webview: Webview, operation: 
     if !status.is_success() { return Err(value["error"].as_str().filter(|s| s.starts_with("studio_") && s.len()<100).unwrap_or("studio_execution_failed").to_string()); }
     Ok(value)
 }
+#[tauri::command]
+pub async fn studio_stop_chat_stream(app: tauri::AppHandle, webview: Webview, stream_id: String) -> Result<(), String> {
+    caller(&webview)?;
+    let state = app.state::<StudioRuntime>();
+    let mut stream = state.1.lock().map_err(|_| "studio_runtime_failed")?;
+    if stream.as_ref().is_some_and(|(active, _)| active == &stream_id) {
+        stream.take();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn studio_chat_stream(
+    app: tauri::AppHandle,
+    webview: Webview,
+    stream_id: String,
+    payload: Value,
+    on_event: tauri::ipc::Channel<Value>,
+) -> Result<(), String> {
+    caller(&webview)?;
+    let data = payload.to_string();
+    if data.len() > 1_000_000 || stream_id.len() > 80 {
+        return Err("studio_invalid_request".into());
+    }
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let state = app.state::<StudioRuntime>();
+    // Only the current short-drama panel may keep a live connection.
+    *state.1.lock().map_err(|_| "studio_runtime_failed")? = Some((stream_id.clone(), stop));
+    let result = tokio::select! {
+        _ = stopped => Ok(()),
+        outcome = forward_chat(&app, data, on_event) => outcome,
+    };
+    if let Ok(mut active) = state.1.lock() {
+        if active.as_ref().is_some_and(|(id, _)| id == &stream_id) {
+            active.take();
+        }
+    }
+    result
+}
+
+async fn forward_chat(app: &tauri::AppHandle, data: String, on_event: tauri::ipc::Channel<Value>) -> Result<(), String> {
+    const MAX_FRAME: usize = 8 * 1024 * 1024;
+    let connection = connection(app).await?;
+    let mut response = client()?
+        .post(format!("http://127.0.0.1:{}/desktop/chat_stream", connection.port))
+        .bearer_auth(&connection.token)
+        .header("Content-Type", "application/json")
+        .body(data)
+        .send()
+        .await
+        .map_err(|_| "studio_connection_lost")?;
+    if !response.status().is_success() {
+        return Err("studio_chat_unavailable".into());
+    }
+
+    let mut line = Vec::new();
+    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(45), response.chunk())
+        .await
+        .map_err(|_| "studio_connection_lost")?
+        .map_err(|_| "studio_connection_lost")?
+    {
+        for part in chunk.split_inclusive(|byte| *byte == b'\n') {
+            if part.len() > MAX_FRAME - line.len() {
+                return Err("studio_response_too_large".into());
+            }
+            line.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                if line.len() > 1 {
+                    let frame = serde_json::from_slice(&line).map_err(|_| "studio_invalid_response")?;
+                    if on_event.send(frame).is_err() {
+                        return Ok(());
+                    }
+                }
+                line.clear();
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn studio_import_artifact(app: tauri::AppHandle, webview: Webview, project: String, artifact: String, directory: String) -> Result<String,String> {
     caller(&webview)?;

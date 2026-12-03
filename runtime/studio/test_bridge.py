@@ -56,6 +56,14 @@ class BridgeTest(unittest.TestCase):
             self.assertEqual(result.exception.code,403)
             result.exception.close()
 
+    def test_chat_stream_rejects_foreign_or_unbound_session(self):
+        body = {**self.ids, 'sessionId': 'foreign-session'}
+        for token, origin, status in [(False, False, 403), (True, True, 403), (True, False, 409)]:
+            with self.assertRaises(urllib.error.HTTPError) as rejected:
+                self.request('/desktop/chat_stream', body, token, origin)
+            self.assertEqual(rejected.exception.code, status)
+            rejected.exception.close()
+
     def test_artifact_delivery_and_versions(self):
         project = json.loads(self.request("/desktop/poll",self.ids))["project"]
         folder = self.root / "data/projects" / project / "scripts"

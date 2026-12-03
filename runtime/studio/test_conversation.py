@@ -1,4 +1,6 @@
 """Desktop conversation boundary regressions; no model or user data is used."""
+import asyncio
+from contextlib import aclosing
 import base64
 import io
 from pathlib import Path
@@ -12,7 +14,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).parent))
 from workspace_api import workspace
-from conversation_api import attachment_path, attachment_meta, queued_display, normalize_session_entries, save_attachment
+from conversation_api import attachment_path, attachment_meta, queued_display, normalize_session_entries, save_attachment, studio_chat_frames
 
 
 def meta(identity, superseded=None):
@@ -21,6 +23,60 @@ def meta(identity, superseded=None):
 
 
 class ConversationTest(unittest.IsolatedAsyncioTestCase):
+    async def test_chat_push_sanitizes_thought_and_replaces_draft_with_final(self):
+        initial = {'seq': 4, 'type': 'user', 'uuid': 'user-4', 'content': [{'type': 'text', 'text': '帮我确认'}]}
+        events = asyncio.Queue()
+        events_finished = asyncio.Event()
+        raw_draft = None
+        bound = True
+
+        async def upstream(session_id, *, meta, after_seq):
+            self.assertEqual((session_id, after_seq), ('session-a', 4))
+            try:
+                while True:
+                    yield await events.get()
+            finally:
+                events_finished.set()
+
+        service = SimpleNamespace(
+            list_session_entries=AsyncMock(return_value={'entries': [initial], 'status': 'running'}),
+            stream_entry_events=upstream,
+            session_manager=SimpleNamespace(get_draft_state=lambda _: {'draft': raw_draft}),
+        )
+        frame_stream = studio_chat_frames(service, 'session-a', meta('session-a'), 10, lambda: bound, lambda: ('sk-fixture',))
+        async with aclosing(frame_stream) as frames:
+            self.assertEqual((await anext(frames))['entries'][0]['uuid'], 'user-4')
+            raw_draft = {'content': [
+                {'type': 'thinking', 'thinking': '已规划 sk-fixture', 'signature': 'private-signature'},
+                {'type': 'redacted_thinking', 'data': 'opaque-private'},
+                {'type': 'text', 'text': '先确认'},
+            ]}
+            await events.put(SimpleNamespace(event='delta', data={'delta_type': 'thinking_delta'}))
+            frame = await asyncio.wait_for(anext(frames), 1)
+            self.assertNotIn('entries', frame)
+            self.assertEqual(frame['draft']['content'], [
+                {'type': 'thinking', 'text': '已规划 [REDACTED]'}, {'type': 'text', 'text': '先确认'},
+            ])
+            raw_draft = {'content': [{'type': 'text', 'text': '先确认模型'}]}
+            await events.put(SimpleNamespace(event='delta', data={'delta_type': 'text_delta'}))
+            self.assertEqual((await asyncio.wait_for(anext(frames), 1))['draft']['content'][0]['text'], '先确认模型')
+            final = {'seq': 5, 'uuid': 'assistant-5', 'type': 'assistant',
+                     'content': [{'type': 'thinking', 'thinking': '已规划'}, {'type': 'text', 'text': '先确认模型'}]}
+            raw_draft = None
+            await events.put(SimpleNamespace(event='entry', data=final))
+            await events.put(SimpleNamespace(event='status', data={'status': 'completed'}))
+            frame = await asyncio.wait_for(anext(frames), 1)
+            self.assertEqual(frame['status'], 'completed')
+            self.assertIsNone(frame['draft'])
+            self.assertEqual(frame['entries'][-1]['content'], [
+                {'type': 'thinking', 'text': '已规划'}, {'type': 'text', 'text': '先确认模型'},
+            ])
+            bound = False
+            await events.put(SimpleNamespace(event='status', data={'status': 'running'}))
+            with self.assertRaises(StopAsyncIteration):
+                await asyncio.wait_for(anext(frames), 1)
+        self.assertTrue(events_finished.is_set())
+
     async def test_withdraw_retains_images_as_private_references(self):
         with tempfile.TemporaryDirectory() as folder:
             buffer = io.BytesIO(); Image.new('RGB', (32, 32), 'green').save(buffer, 'PNG')

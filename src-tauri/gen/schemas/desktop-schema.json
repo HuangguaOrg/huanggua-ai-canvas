@@ -2271,6 +2271,12 @@
           "markdownDescription": "Only the native cold-maintenance window may inspect its exclusive fixture lease and managed backup materials."
         },
         {
+          "description": "Allows the local main window to subscribe to a bound short-drama conversation.",
+          "type": "string",
+          "const": "allow-studio-chat-stream",
+          "markdownDescription": "Allows the local main window to subscribe to a bound short-drama conversation."
+        },
+        {
           "description": "剪辑窗口仅可解析主窗口绑定的原会话素材根。",
           "type": "string",
           "const": "allow-video-editor-native-root-read",

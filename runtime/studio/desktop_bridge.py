@@ -70,7 +70,7 @@ video_specs.install_task_selection()
 import httpx
 import uvicorn
 from fastapi import Request
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 from lib.db import protected_secret
 
 secret_values: dict[str, str] = {}
@@ -633,6 +633,27 @@ async def desktop_operation(operation: str, request: Request):
         binding = read_binding(body['_binding'])
         session_id = binding.get("session_id")
         service = get_assistant_service()
+        if operation == 'chat_stream':
+            from contextlib import aclosing
+            from conversation_api import studio_chat_frames
+            limit = body.get('historyLimit', 100)
+            if type(limit) is not int or not 1 <= limit <= 1000:
+                raise ValueError('studio_invalid_request')
+            meta = await service.get_session(session_id) if session_id and session_id == body.get('sessionId') else None
+            if not meta or meta.project_name != name or meta.superseded_by:
+                raise ValueError('studio_invalid_session')
+
+            def current():
+                return read_binding(body['_binding']).get('session_id') == session_id
+
+            async def lines():
+                async with aclosing(studio_chat_frames(service, session_id, meta, limit, current, chat_redactions)) as frames:
+                    async for frame in frames:
+                        if not current():
+                            return
+                        yield json.dumps(frame, ensure_ascii=False) + '\n' if frame is not None else '\n'
+
+            return StreamingResponse(lines(), media_type='application/x-ndjson', headers={'Cache-Control': 'no-store'})
         if operation == "poll":
             cursor = body.get('artifactCursor')
             if cursor is not None:
@@ -640,33 +661,18 @@ async def desktop_operation(operation: str, request: Request):
                 if not saved or not isinstance(cursor, str) or cursor != saved[0]:
                     raise ValueError('studio_artifact_cursor_expired')
                 return artifact_page(body['_binding'], saved[1])
-            from conversation_api import normalize_session_entries, queued_display
+            from conversation_api import normalize_chat_draft, normalize_session_entries, queued_display
             result = await service.list_session_entries(session_id) if session_id else {"status":"idle", "entries":[], "draft":None}
             meta = await service.get_session(session_id) if session_id else None
             result['supersededBy'] = ('legacy-archive' if meta.project_name != name else meta.superseded_by) if meta else None
             limit = body.get('historyLimit', 100)
             if type(limit) is not int or not 1 <= limit <= 1000:
                 raise ValueError('studio_invalid_request')
-            redactions = (SESSION, TOKEN, *secret_values.values(), *((audio_access["api_key"],) if audio_access else ()))
-            source_entries = result.get("entries", [])
-            clean_entries = normalize_session_entries(source_entries, redactions)
+            redactions = chat_redactions()
+            clean_entries = normalize_session_entries(result.get('entries', []), redactions)
             result['hasOlder'] = len(clean_entries) > limit
-            result["entries"] = clean_entries[-limit:]
-            draft = result.get("draft")
-            if isinstance(draft, dict):
-                if draft.get("parent_tool_use_id"):
-                    result["draft"] = None
-                elif isinstance(draft.get("content"), list):
-                    draft_blocks = []
-                    for block in draft["content"]:
-                        if isinstance(block, dict) and block.get("type") == "text":
-                            txt = str(block.get("text") or "")[:30000]
-                            for secret in redactions:
-                                if secret:
-                                    txt = txt.replace(secret, "[REDACTED]")
-                            if txt.strip():
-                                draft_blocks.append({"type": "text", "text": txt})
-                    result["draft"] = {"content": draft_blocks} if draft_blocks else None
+            result['entries'] = clean_entries[-limit:]
+            result['draft'] = normalize_chat_draft(result.get('draft'), redactions)
             result["questions"] = await service.session_manager.get_pending_questions_snapshot(session_id) if session_id else []
             result['queued'] = [queued_display(DATA, body['_binding'], q) for q in service.session_manager.get_queued_messages_snapshot(session_id)] if session_id else []
             async with local_client() as client:
@@ -789,6 +795,10 @@ async def desktop_operation(operation: str, request: Request):
     except Exception as exc:
         message = str(exc)
         return JSONResponse({"error": message if re.fullmatch(r"studio_[a-z_]+", message) else "studio_execution_failed"}, status_code=409)
+
+def chat_redactions():
+    return (SESSION, TOKEN, *secret_values.values(), *((audio_access['api_key'],) if audio_access else ()))
+
 
 def display_entry(entry):
     from conversation_api import normalize_session_entries

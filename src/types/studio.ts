@@ -92,6 +92,13 @@ export interface StudioBatchShot {
 export interface StudioVideoBatch {
   requestId: string; batchId?: string; sessionId: string | null; anchorEntryId?: string; shots: StudioBatchShot[];
 }
+export interface StudioChatFrame {
+  sessionId: string;
+  status: string;
+  draft: StudioExecution['draft'];
+  entries?: StudioEntry[];
+  hasOlder?: boolean;
+}
 export interface StudioExecution {
   videoEstimateOnly?: boolean;
   videoBatches?: StudioVideoBatch[];
