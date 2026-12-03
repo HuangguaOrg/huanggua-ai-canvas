@@ -40,6 +40,32 @@ class AudioWorkspaceTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(grant["api_key"], "fixture-audio")
             self.assertIs(self.remote.get.await_args.kwargs["follow_redirects"], False)
 
+    async def test_project_audio_preferences_work_before_an_episode_or_chat_is_created(self):
+        catalog = {"models": [self.model], "preferred_models": {"music": "song"}}
+        self.engine.audio_catalog = AsyncMock(return_value=catalog)
+        self.engine.set_audio_model_preference = AsyncMock(return_value=catalog)
+        self.assertIn("audio_model_preference", audio_workspace.ACTIONS)
+        self.assertIs(await audio_workspace.workspace(
+            self.engine, "manager", "resolved-project", {"action": "audio_catalog"}, None, self.assistant), catalog)
+        self.engine.audio_catalog.assert_awaited_once_with("manager", "resolved-project")
+        for kind, model in (("music", "song"), ("speech", None)):
+            result = await audio_workspace.workspace(self.engine, "manager", "resolved-project",
+                {"action": "audio_model_preference", "data": {"kind": kind, "model": model}}, None, self.assistant)
+            self.assertIs(result, catalog)
+            self.engine.set_audio_model_preference.assert_awaited_with("manager", "resolved-project", kind, model)
+        self.assistant.get_session.assert_not_awaited()
+        self.engine.audio_confirm.assert_not_awaited()
+
+    async def test_preference_rejects_invalid_selection_and_client_supplied_owner_or_project(self):
+        self.engine.set_audio_model_preference = AsyncMock()
+        for data in (None, [], {}, {"kind": "music"}, {"kind": "text", "model": "song"},
+                     {"kind": "music", "model": [], "owner": "x"}, {"kind": "music", "model": "song", "project": "other"},
+                     {"kind": "speech", "model": "song", "api_key": "fixture"}, {"kind": "music", "model": " "},
+                     {"kind": "music", "model": "a\nb"}, {"kind": "music", "model": "a" * 257}):
+            with self.subTest(data=data), self.assertRaisesRegex(ValueError, "studio_invalid_request"):
+                await self.call("audio_model_preference", data=data)
+        self.engine.set_audio_model_preference.assert_not_awaited()
+
     async def test_chat_and_timeline_history_and_confirm_are_scoped(self):
         self.assertEqual([o['id'] for o in (await self.call('audio_orders', id='current'))['orders']], ['mine'])
         self.assertEqual([o['id'] for o in (await self.call('audio_orders'))['orders']], ['mine', 'edit'])

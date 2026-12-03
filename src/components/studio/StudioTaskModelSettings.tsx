@@ -12,11 +12,12 @@ import { calcAnchoredPosition } from '../../utils/popupPosition';
 import HuangguaModelRefreshButton from '../account/HuangguaModelRefreshButton';
 import StudioVideoModelPicker from './StudioVideoModelPicker';
 import StudioModelList from './StudioModelList';
+import StudioAudioModelSettings from './StudioAudioModelSettings';
 import './studioTaskModelSettings.css';
 
 const titles = { video: '视频模型', image: '图片模型', text: '文本模型' };
 const icons = { video: Clapperboard, image: Image, text: Type };
-type Panel = 'home' | 'range' | 'list' | 'variants' | 'resolution' | 'conflict';
+type Panel = 'home' | 'range' | 'list' | 'variants' | 'resolution' | 'conflict' | 'speech' | 'music';
 interface Props {
   project: StudioProject; owner: StudioEpisode; available: Record<StudioModelKind, string[]>;
   selected: Record<string, string>; mixed: StudioModelKind[]; returnToComposer: () => void;
@@ -132,8 +133,9 @@ export default function StudioTaskModelSettings({ project, owner, available, sel
   const saved = owner.submission || owner.lastTask;
   const ids = compatibleOnly ? available.video.filter(id => specs[id] && !conflictingLocks(targets, specs[id]).length) : available[kind];
   const family = page === 'variants' ? modelFamilies(ids, directory[kind]).find(f => f.key === familyKey) : undefined;
+  const audioPage = page === 'home' || page === 'speech' || page === 'music' ? page : null;
   const header = page === 'home' ? t('模型设置') : page === 'range' ? t('选择制作范围') : page === 'variants' ? family?.name || t('档位')
-    : page === 'resolution' ? t('素材分辨率') : page === 'conflict' ? t('分辨率需要确认') : t(titles[kind]);
+    : page === 'resolution' ? t('素材分辨率') : page === 'conflict' ? t('分辨率需要确认') : page === 'speech' ? t('语音模型') : page === 'music' ? t('音乐模型') : t(titles[kind]);
   return <>
     <button ref={trigger} type="button" className="ui-btn ui-btn--ghost ui-btn--sm min-w-0 px-2" aria-haspopup="dialog"
       aria-expanded={visible} aria-controls={visible ? menuId : undefined} onClick={() => visible ? close() : setPage('home')}>
@@ -159,12 +161,15 @@ export default function StudioTaskModelSettings({ project, owner, available, sel
             {value && !available[k].includes(value) && <small>{t('已下架')}</small>}<ChevronRight size={12}/>
           </button>;
         })}
-        {saved && <details className="px-1 pt-1"><summary className="cursor-pointer text-canvas-text-secondary">
+      </>}
+      {audioPage && <StudioAudioModelSettings key={accountEpoch + '/' + audioPage} page={audioPage}
+        scope={{ projectId: project.id, episodeId: owner.id }} onNavigate={setPage} />}
+      {(page === 'speech' || page === 'music') && <HuangguaModelRefreshButton />}
+      {page === 'home' && saved && <details className="px-1 pt-1"><summary className="cursor-pointer text-canvas-text-secondary">
           {t(owner.submission ? '已排队或待确认的设置' : '查看上次提交的设置')}</summary>
           <p>{saved.targets?.map(target => [target.title, target.resolvedVideoResolution || target.nativeVideoResolution].filter(Boolean).join(' · ')).join('、') || owner.name}</p>
           {studioModelKinds.filter(k => saved.models[k]).map(k => <p key={k}>{t(titles[k])} · {displayModel(saved.models[k], directory[k])}</p>)}
         </details>}
-      </>}
       {page === 'range' && <>
         {project.episodes.map(e => <label key={e.id} className="studio-model-row"><input type="checkbox" checked={draftIds.includes(e.id)}
           onChange={event => setDraftIds(event.target.checked ? [...draftIds, e.id] : draftIds.filter(id => id !== e.id))}/>{e.name}</label>)}

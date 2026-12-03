@@ -6,7 +6,8 @@ from decimal import Decimal, InvalidOperation
 import httpx
 
 ORIGIN = "https://huanggua.my"
-ACTIONS = {"audio_catalog", "audio_narration_units", "audio_preview", "audio_orders", "audio_confirm", "audio_place", "audio_batch_confirm", "audio_batch_decline"}
+ACTIONS = {"audio_catalog", "audio_model_preference", "audio_narration_units", "audio_preview", "audio_orders",
+           "audio_confirm", "audio_place", "audio_batch_confirm", "audio_batch_decline"}
 
 
 async def negotiate(remote, service, valid_key):
@@ -50,9 +51,18 @@ async def negotiate(remote, service, valid_key):
 
 async def workspace(engine, manager, name, body, session, assistant, *, batches=None):
     action = body["action"]
-    episode = body["_episode"]
     if action == "audio_catalog":
         return await engine.audio_catalog(manager, name)
+    if action == "audio_model_preference":
+        data = body.get("data")
+        if not isinstance(data, dict) or set(data) != {"kind", "model"} or data["kind"] not in ("speech", "music"):
+            raise ValueError("studio_invalid_request")
+        model = data["model"]
+        if model is not None and (not isinstance(model, str) or not 0 < len(model) <= 256
+                                  or model.strip() != model or not model.isprintable()):
+            raise ValueError("studio_invalid_request")
+        return await engine.set_audio_model_preference(manager, name, data["kind"], model)
+    episode = body["_episode"]
     if not isinstance(episode, int) or episode < 1:
         if action == "audio_orders":
             return {"orders": []}

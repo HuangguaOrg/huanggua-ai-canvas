@@ -1,4 +1,8 @@
 const studio: Record<string, string> = {
+  "语音模型": "Speech models",
+  "音乐模型": "Music models",
+  "Agent 自动选择": "Let the Agent choose",
+  "应用于本项目后续的音频制作。": "Applies to future audio production in this project.",
   "配音与配乐": "Narration and music",
   "{speech} 段旁白 · {music} 首配乐": "{speech} narration segments · {music} music tracks",
   "模型与费用明细": "Models and price breakdown",

@@ -8,10 +8,14 @@ import { useAppStore } from '../../store/useAppStore';
 import { useWorkspaceQuery } from './useWorkspaceQuery';
 import { AudioOrderList, StudioAudioOrderCard, type AudioOrder } from './StudioAudioOrders';
 
-interface Model {
+export interface StudioAudioModel {
   id: string; display_name: string; kind: 'music' | 'speech'; unit_price: string; default: boolean; voices?: string[];
 }
-type Kind = Model['kind'];
+type Kind = StudioAudioModel['kind'];
+export interface StudioAudioCatalog {
+  models: StudioAudioModel[];
+  preferred_models?: Partial<Record<Kind, string>>;
+}
 interface Props {
   scope: StudioScope; artifacts: StudioArtifact[];
   timeline?: { id: string; revision: number; duration: number };
@@ -24,10 +28,11 @@ export default function StudioAudioGeneration(props: Props) {
 
 function GenerationSession(props: Props) {
   const t = useT();
-  const catalog = useWorkspaceQuery<{ models: Model[] }>(props.scope, 'audio_catalog');
-  const history = useWorkspaceQuery<{ orders: AudioOrder[] }>(props.scope, 'audio_orders');
   const [kind, setKind] = useState<Kind | 'orders'>();
-  const models = catalog.data?.models ?? [];
+  const catalog = useWorkspaceQuery<StudioAudioCatalog>(props.scope, 'audio_catalog', undefined, !kind);
+  const history = useWorkspaceQuery<{ orders: AudioOrder[] }>(props.scope, 'audio_orders');
+  const directory = catalog.ready && !catalog.error ? catalog.data : undefined;
+  const models = directory?.models ?? [];
   return <>
     {(['music', 'speech'] as const).map(key => models.some(m => m.kind === key) && <button key={key} type="button" className="ui-btn ui-btn--sm"
       onClick={() => setKind(key)}>{t(key === 'music' ? '生成配乐' : '生成旁白')}</button>)}
@@ -38,14 +43,17 @@ function GenerationSession(props: Props) {
         <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" onClick={() => setKind(undefined)}>{t('关闭')}</button></header>
       {kind === 'orders' ? <><AudioOrderList {...props} orders={history.data?.orders ?? []} onChange={() => { history.refresh(); props.onChange(); }} />
         {history.error && <p role="alert">{t(history.error)}</p>}
-        {!history.error && !history.data?.orders.length && <p role="status">{t('正在读取音频任务…')}</p>}</> : kind && <AudioForm key={kind} {...props} kind={kind} models={models.filter(m => m.kind === kind)}
+        {!history.error && !history.data?.orders.length && <p role="status">{t('正在读取音频任务…')}</p>}</> : kind && <AudioForm key={kind} {...props} kind={kind}
         onSubmitted={() => { history.refresh(); props.onChange(); setKind('orders'); }} />}
     </ModalOverlay>
   </>;
 }
 
-function AudioForm({ scope, timeline, artifacts, kind, models, onSubmitted }: Props & { kind: Kind; models: Model[]; onSubmitted: () => void }) {
+function AudioForm({ scope, timeline, artifacts, kind, onSubmitted }: Props & { kind: Kind; onSubmitted: () => void }) {
   const t = useT();
+  const catalog = useWorkspaceQuery<StudioAudioCatalog>(scope, 'audio_catalog');
+  const directory = catalog.ready && !catalog.error ? catalog.data : undefined;
+  const models = directory?.models.filter(model => model.kind === kind) ?? [];
   const [modelId, setModelId] = useState('');
   const [voice, setVoice] = useState('');
   const [unitId, setUnitId] = useState('');
@@ -58,7 +66,8 @@ function AudioForm({ scope, timeline, artifacts, kind, models, onSubmitted }: Pr
   const [error, setError] = useState('');
   const units = useWorkspaceQuery<{ script: string; units: { id: string; text: string }[]; post_production: boolean }>(scope, 'audio_narration_units', undefined, kind === 'speech');
   const unit = units.data?.units.find(u => u.id === unitId) ?? units.data?.units[0];
-  const model = models.find(m => m.id === modelId) ?? models.find(m => m.default) ?? models[0];
+  const requestedModel = modelId || directory?.preferred_models?.[kind];
+  const model = requestedModel ? models.find(m => m.id === requestedModel) : models.find(m => m.default) ?? models[0];
   const selectedVoice = model?.voices?.includes(voice) ? voice : model?.voices?.[0];
   const enabled = model && (kind === 'music' ? prompt.trim() && Number.isInteger(+seconds) && +seconds > 0 && +seconds <= 3600 : unit && (!units.data?.post_production || enable));
   const preview = async () => {
@@ -80,6 +89,8 @@ function AudioForm({ scope, timeline, artifacts, kind, models, onSubmitted }: Pr
   return <form className="space-y-3" onSubmit={event => { event.preventDefault(); void preview(); }}>
     <div>{t('模型')}<Select aria-label={t('模型')} className="w-full" value={model?.id ?? ''} onChange={setModelId}
       options={models.map(m => ({ value: m.id, label: m.display_name + ' · ¥' + m.unit_price + t(m.kind === 'music' ? ' / 次' : ' / 秒') }))} /></div>
+    {!directory && <p role="status">{catalog.error ? t(catalog.error) : t(catalog.ready ? '正在读取…' : '暂无可用模型')}</p>}
+    {directory && requestedModel && !model && <p role="status">{t('原模型或档位已下架，请重新选择。')}</p>}
     {kind === 'music' ? <>
       <label className="block">{t('配乐要求')}<textarea className="ui-input w-full" rows={3} maxLength={4000} required value={prompt}
         placeholder={t('例如：温暖轻快的器乐，适合猫粮广告')} onChange={e => setPrompt(e.target.value)} /></label>
