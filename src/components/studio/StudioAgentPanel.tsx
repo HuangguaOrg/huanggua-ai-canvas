@@ -172,7 +172,8 @@ export default function StudioAgentPanel({
     : missing ? '原模型或档位已下架，请重新选择。' : needsVariant ? '当前目录仅有特殊档位，请在模型设置中选档。' : '';
   const live = useStudioChatStream(scope, sessionId, state.historyLimit,
     isOpen && state.connection === 'ready' && !state.execution?.supersededBy);
-  const running = (live?.status ?? state.execution?.status) === 'running' || Boolean(state.submitting);
+  const preparing = state.submitting && (!live || episode.submission);
+  const running = (live?.status ?? state.execution?.status) === 'running' || Boolean(preparing);
   const tasks = state.execution?.tasks ?? [];
   const { active: activeTasks, completed: succeededTasksCount, total, showVideoLabel } = studioTaskCounts(tasks);
   const reportedEntries = live?.entries ?? state.execution?.entries;

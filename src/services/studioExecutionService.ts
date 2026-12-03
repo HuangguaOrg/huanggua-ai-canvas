@@ -163,5 +163,5 @@ export async function submitStudio(projectId: string, episodeId: string, selecte
     });
   }
   current.acknowledgeStudioSubmission(projectId, episodeId, submission.requestId, submission.brief);
-  void pollStudioExecutions();
+  await pollStudioExecutions();
 }
