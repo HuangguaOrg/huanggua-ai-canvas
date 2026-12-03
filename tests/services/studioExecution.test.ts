@@ -105,6 +105,22 @@ describe('ArcReel execution delivery', () => {
     expect(requests[1][1].payload).toMatchObject({ attachments: [{ id: 'first', name: 'first.png' }], episodeIds: ['episode'] });
     expect(JSON.stringify(requests[1][1].payload)).not.toContain('data:image');
   });
+  it('subscribes to the accepted conversation before polling and ignores the old snapshot', async () => {
+    const key = 'project/episode';
+    const preservedMedia: StudioExecution['artifacts'] = [{ id: 'existing', name: 'old-shot.mp4', kind: 'video', size: 5 }];
+    mocks.state.studioExecutions[key] = { ...execution(), sessionId: 'old', artifacts: preservedMedia };
+    let completePoll!: (result: StudioExecution) => void;
+    mocks.invoke.mockImplementation(async (_command, args) => args.operation === 'poll'
+      ? new Promise<StudioExecution>(resolve => { completePoll = resolve; })
+      : { status: 'accepted', project: 'engine-project', session_id: 'new' });
+    const oldPoll = pollStudioExecutions();
+    await submitStudio('project', 'episode', {});
+    expect(mocks.state.studioExecutions[key]).toMatchObject({ sessionId: 'new', status: 'running', artifacts: preservedMedia });
+    completePoll({ ...execution(), sessionId: 'old' });
+    await oldPoll;
+    expect(mocks.state.studioExecutions[key]?.sessionId).toBe('new');
+  });
+
   it('retries only failed imports, never generation', async () => {
     mocks.invoke.mockImplementation(async () => ({ ...execution(), artifacts:[{ id:'asset-retry',name:'image.png',kind:'image',size:10 }] }));
     mocks.importArtifact.mockRejectedValueOnce(new Error('disk full')).mockResolvedValueOnce('asset://image');
