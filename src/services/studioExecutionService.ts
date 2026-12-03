@@ -157,7 +157,9 @@ export async function submitStudio(projectId: string, episodeId: string, selecte
     // without waiting for a different project's task and artifact imports.
     current.updateStudioExecution(key, previous?.sessionId === result.session_id ? { ...previous, status: 'running' } : {
       project: result.project, sessionId: result.session_id, status: 'running',
-      entries: [], questions: [], artifacts: [], tasks: [],
+      entries: [], questions: [],
+      artifacts: previous?.project === result.project ? previous.artifacts : [],
+      tasks: previous?.project === result.project ? previous.tasks : [],
     });
   }
   current.acknowledgeStudioSubmission(projectId, episodeId, submission.requestId, submission.brief);
