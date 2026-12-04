@@ -7,6 +7,7 @@ import type { AudioOrder } from './StudioAudioOrders';
 export interface StudioAudioBatch {
   id: string;
   session_id: string;
+  origin_entry_id?: string;
   status: 'preview' | 'pending' | 'completed' | 'partial' | 'failed' | 'cancelled';
   estimated_cost: string;
   currency: 'CNY';

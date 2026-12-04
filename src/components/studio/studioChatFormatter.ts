@@ -30,6 +30,7 @@ export type StudioChatTurn =
       kind: 'assistant';
       key: string;
       entryIds?: string[];
+      audioReceiptIds?: string[];
       actionSteps: StudioToolStep[];
       thinking: string[];
       thinkingActive?: boolean;
@@ -371,6 +372,7 @@ export function groupStudioChatTurns(
 
     for (const block of entry.content ?? []) {
       if (block.type === 'tool_use') {
+        if (block.audioReceiptId) (assistantTurn.audioReceiptIds ??= []).push(block.audioReceiptId);
         const classified = classifyStudioTool(block.name, block.detail);
         if (classified.kind === 'hidden') continue;
         if (classified.kind === 'plumbing') {

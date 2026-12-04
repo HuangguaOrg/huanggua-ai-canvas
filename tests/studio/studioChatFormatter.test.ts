@@ -11,6 +11,20 @@ import { studioBudgetUnits } from '../../src/components/studio/studioVideoBudget
 import type { StudioEntry, StudioProductionTask } from '../../src/types/studio';
 
 describe('studioChatFormatter', () => {
+  it('keeps an audio receipt on its originating reply as the next turn streams', () => {
+    const entries: StudioEntry[] = [
+      { uuid: 'u1', type: 'user', content: [{ type: 'text', text: '请配乐' }] },
+      { uuid: 'a1', type: 'assistant', content: [{ type: 'tool_use', name: 'mcp__arcreel__propose_audio_generation', audioReceiptId: 'order' }] },
+      { uuid: 'u2', type: 'user', content: [{ type: 'text', text: '请再加旁白' }] },
+    ];
+    for (const draft of [undefined, { content: [{ type: 'thinking', text: '查看镜头' }] }]) {
+      const turns = groupStudioChatTurns(entries, draft, true);
+      expect(turns[1]).toMatchObject({ key: 'answer:u1', audioReceiptIds: ['order'] });
+      expect(turns[3]).toMatchObject({ key: 'answer:u2', isActivelyWorking: true });
+      expect(turns[3]).not.toHaveProperty('audioReceiptIds');
+    }
+  });
+
   it('hides internal harness tools and translates creative tools into concise Chinese labels', () => {
     expect(classifyStudioTool('ToolSearch')).toEqual({ kind: 'hidden', label: '' });
     expect(classifyStudioTool('TodoWrite')).toEqual({ kind: 'hidden', label: '' });
