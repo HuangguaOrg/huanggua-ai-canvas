@@ -68,7 +68,7 @@ export interface StudioEntry {
   type?: string;
   subtype?: string;
   rewritable?: boolean;
-  content?: Array<{ type: string; text?: string; name?: string; detail?: string; url?: string; is_error?: boolean }>;
+  content?: Array<{ type: string; text?: string; name?: string; detail?: string; audioReceiptId?: string; url?: string; is_error?: boolean }>;
 }
 export interface StudioQuestion { question_id: string; questions: Array<{ question: string; options?: Array<{ label: string; description?: string }>; multiSelect?: boolean }> }
 export interface StudioVideoBudget {

@@ -3,6 +3,7 @@ import asyncio
 from contextlib import aclosing
 import base64
 import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -128,6 +129,20 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(binding['session_id'], 'old')
         with self.assertRaises(ValueError):
             await workspace('project', {'action': 'session_select', 'id': 'foreign'}, None, None, service, lambda _: dict(binding), save)
+
+    def test_legacy_audio_receipts_belong_only_to_the_original_proposal(self):
+        for kind, field, resume in [('generation', 'audio_order', 'resume_order_id'), ('batch', 'audio_batch', 'resume_batch_id')]:
+            identity = '1' * 32
+            def call(entry, args):
+                return {'uuid': entry, 'type': 'assistant', 'content': [{'type': 'tool_use', 'id': entry,
+                        'name': 'mcp__arcreel__propose_audio_' + kind, 'input': args}]}
+            def result(entry, receipt):
+                return {'type': 'tool_result', 'tool_use_id': entry, 'content': json.dumps({field: {'id': receipt}})}
+            history = [call('first', {}), call('other', {}), result('other', 'malformed'),
+                       result('first', identity), call('again', {resume: identity}), result('again', identity)]
+            items = normalize_session_entries(history)
+            self.assertEqual([r['content'][0].get('audioReceiptId') for r in items], [identity, None, None])
+            self.assertNotIn('tool_use_id', str(items))
 
     def test_normalize_session_entries_strips_subagents_cutoffs_and_secrets(self):
         raw = [

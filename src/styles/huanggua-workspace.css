@@ -76,7 +76,7 @@
   color: var(--theme-text-secondary);
   transition: background var(--transition-base), color var(--transition-base);
 }
-button.studio-step-pill:hover { background: var(--theme-hover); color: var(--theme-text); }
+button.studio-step-pill:enabled:hover { background: var(--theme-hover); color: var(--theme-text); }
 .studio-status-dot {
   width: 6px;
   height: 6px;

@@ -538,8 +538,17 @@ async def studio_chat_frames(service, session_id, meta, limit, current, redactio
                 await pending
 
 
+_AUDIO_PROPOSALS = {
+    'mcp__arcreel__propose_audio_generation': ('audio_order', 'resume_order_id'),
+    'mcp__arcreel__propose_audio_batch': ('audio_batch', 'resume_batch_id'),
+}
+
+
 def normalize_session_entries(raw_entries: list[dict], secrets: tuple[str, ...] = ()) -> list[dict]:
     normalized: list[dict] = []
+    # Older audio receipts lack an origin entry. Join the original proposal and
+    # its typed result by tool_use_id before the desktop history is paginated.
+    audio_calls: dict[str, tuple[dict, str]] = {}
     total = len(raw_entries)
     for idx, entry in enumerate(raw_entries):
         if not isinstance(entry, dict):
@@ -549,6 +558,21 @@ def normalize_session_entries(raw_entries: list[dict], secrets: tuple[str, ...] 
             continue
         entry_type = entry.get('type')
         subtype = entry.get('subtype')
+
+        if entry_type == 'tool_result':
+            call_id = entry.get('tool_use_id')
+            call = audio_calls.pop(call_id, None) if isinstance(call_id, str) else None
+            if call and not entry.get('is_error'):
+                block, field = call
+                try:
+                    result = json.loads(entry.get('content', ''))
+                except (TypeError, ValueError, RecursionError):
+                    continue
+                receipt = result.get(field) if isinstance(result, dict) else None
+                receipt_id = receipt.get('id') if isinstance(receipt, dict) else None
+                if isinstance(receipt_id, str) and re.fullmatch(r'[0-9a-f]{32}', receipt_id):
+                    block['audioReceiptId'] = receipt_id
+            continue
 
         if entry_type == 'system':
             if subtype == 'agent_turn_failure':
@@ -620,6 +644,10 @@ def normalize_session_entries(raw_entries: list[dict], secrets: tuple[str, ...] 
                 if not tool_name:
                     continue
                 tool_block: dict = {'type': 'tool_use', 'name': tool_name}
+                proposal = _AUDIO_PROPOSALS.get(tool_name)
+                args, call_id = block.get('input'), block.get('id')
+                if proposal and isinstance(args, dict) and not args.get(proposal[1]) and isinstance(call_id, str):
+                    audio_calls[call_id] = (tool_block, proposal[0])
                 detail = summarize_tool_input(tool_name, block.get('input'), secrets)
                 if detail:
                     tool_block['detail'] = detail

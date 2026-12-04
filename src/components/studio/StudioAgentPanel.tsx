@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   Bot,
@@ -19,7 +19,8 @@ import type { StudioAttachment, StudioEpisode, StudioProject, StudioQuestion } f
 import ChatMarkdown, { type ChatMarkdownLink } from '../chat/ChatMarkdown';
 import { StudioChatImagePreview, StudioChatMedia } from './StudioChatMedia';
 import { resolveStudioChatMedia, type StudioChatMediaSource } from './studioChatMediaSource';
-import { StudioAudioOrders } from './StudioAudioOrders';
+import { StudioAudioOrderCard, type AudioOrder } from './StudioAudioOrders';
+import StudioAudioBatchCard, { type StudioAudioBatch } from './StudioAudioBatchCard';
 import StudioVideoSchedule from './StudioVideoSchedule';
 import StudioVideoBatchCard, { type StudioBatchNavigation } from './StudioVideoBatchCard';
 import StudioTaskModelSettings from './StudioTaskModelSettings';
@@ -186,11 +187,37 @@ export default function StudioAgentPanel({
   const readOnly = !!state.execution?.supersededBy;
   const batches = state.execution?.videoBatches ?? [];
   const turnKeys = new Map<string, string>();
+  const audioReceiptTurns = new Map<string, string>();
   for (const [index, turn] of turns.entries()) {
     const reply = turns[index + 1];
     turnKeys.set(turn.key, turn.kind === 'user' && reply?.kind === 'assistant' ? reply.key : turn.key);
-    if (turn.kind === 'assistant') for (const id of turn.entryIds ?? []) turnKeys.set(id, turn.key);
+    if (turn.kind === 'assistant') {
+      for (const id of turn.entryIds ?? []) turnKeys.set(id, turn.key);
+      for (const id of turn.audioReceiptIds ?? []) audioReceiptTurns.set(id, turn.key);
+    }
   }
+  const audio = useWorkspaceQuery<{ orders: AudioOrder[]; batches?: StudioAudioBatch[] }>(
+    scope, 'audio_orders', sessionId ?? undefined, isOpen && !!sessionId,
+  );
+  const audioCards = new Map<string | undefined, ReactNode[]>();
+  function addAudioCard(item: AudioOrder | StudioAudioBatch, card: ReactNode) {
+    if (!sessionId || item.session_id !== sessionId) return;
+    const key = (item.origin_entry_id && turnKeys.get(item.origin_entry_id)) || audioReceiptTurns.get(item.id);
+    const group = audioCards.get(key);
+    if (group) group.push(card);
+    else audioCards.set(key, [card]);
+  }
+  if (isOpen && sessionId) {
+    for (const batch of audio.data?.batches ?? []) {
+      addAudioCard(batch, <StudioAudioBatchCard key={batch.id} batch={batch} scope={scope} session={sessionId}
+        artifacts={artifacts ?? []} readOnly={readOnly} refresh={audio.refresh} />);
+    }
+    for (const order of audio.data?.orders ?? []) {
+      addAudioCard(order, <StudioAudioOrderCard key={order.id} order={order} scope={scope}
+        artifacts={artifacts ?? []} readOnly={readOnly} onChange={audio.refresh} />);
+    }
+  }
+  const looseAudio = audioCards.get(undefined);
   const inChat = (item: { sessionId?: string | null; anchorEntryId?: string }) =>
     !!sessionId && item.sessionId === sessionId && !!item.anchorEntryId && turnKeys.has(item.anchorEntryId);
   const batchCard = (batch: (typeof batches)[number]) =>
@@ -214,6 +241,7 @@ export default function StudioAgentPanel({
     label={estimatePending.resumeConfirmed ? '继续原批次' : '生成所选镜头'} />;
   const addBatchCards = (anchor: string) => <>
     {anchoredBatches.get(anchor)?.map(batchCard)}
+    {audioCards.get(anchor)}
     {estimatePending && inChat(estimatePending) && turnKeys.get(estimatePending.anchorEntryId!) === anchor && pendingCard}
   </>;
   const latestKey = JSON.stringify([turns.length, turns.at(-1), running, batches.map(b => [b.requestId, b.shots.map(s => [s.status,s.artifactId])]), estimatePending?.request_id]);
@@ -221,7 +249,7 @@ export default function StudioAgentPanel({
     if (isOpen && flow.current && following.current) {
       flow.current.scrollTop = flow.current.scrollHeight;
     }
-  }, [latestKey, isOpen]);
+  }, [latestKey, isOpen, audio.data]);
 
   const attachments = episode.attachments ?? [];
   const cannotSend =
@@ -369,12 +397,12 @@ export default function StudioAgentPanel({
           if (turn.kind === 'user') {
             if (turn.isQuestionAnswer) {
               return (
-                <div key={turn.key} className="flex justify-end">
+                <Fragment key={turn.key}><div className="flex justify-end">
                   <div className="studio-qa-chip inline-flex items-center gap-1.5 text-[11px]">
                     <Check size={11} className="shrink-0 text-[var(--success-text)]" />
                     <span className="truncate">{turn.texts.join(' · ')}</span>
                   </div>
-                </div>
+                </div>{addBatchCards(turn.key)}</Fragment>
               );
             }
             return (
@@ -408,12 +436,6 @@ export default function StudioAgentPanel({
             );
           }
 
-          const showStandaloneThinking =
-            turn.isActivelyWorking &&
-            !(estimatePending?.anchorEntryId && turnKeys.get(estimatePending.anchorEntryId) === turn.key) &&
-            turn.actionSteps.length === 0 && turn.thinking.length === 0 &&
-            !turn.blocks.some(b => b.type === 'text' && b.isDraft);
-
           return (
             <Fragment key={turn.key}><article className="space-y-2 pr-1 text-xs">
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-canvas-text-muted">
@@ -423,7 +445,8 @@ export default function StudioAgentPanel({
 
               <StudioChatProcess
                 steps={turn.actionSteps} thinking={turn.thinking}
-                active={turn.isActivelyWorking} thinkingActive={turn.thinkingActive}
+                active={turn.isActivelyWorking} thinkingActive={turn.thinkingActive} hint={turn.plumbingHint}
+                waiting={turn.isActivelyWorking && !(estimatePending?.anchorEntryId && turnKeys.get(estimatePending.anchorEntryId) === turn.key)}
               />
 
               {turn.blocks.map((block, idx) => {
@@ -444,16 +467,10 @@ export default function StudioAgentPanel({
                 return <ChatMarkdown key={idx} value={block.text} renderLink={renderMediaLink} />;
               })}
 
-              {showStandaloneThinking && (
-                <div className="studio-step-pill">
-                  <Loader2 size={11} className="shrink-0 animate-spin text-[var(--brand-light)]" />
-                  <span>{turn.plumbingHint ? `正在${turn.plumbingHint}…` : '正在分析与规划…'}</span>
-                </div>
-              )}
             </article>{addBatchCards(turn.key)}</Fragment>
           );
         })}
-        {isOpen && sessionId && <StudioAudioOrders key={sessionId} scope={scope} session={sessionId} artifacts={artifacts ?? []} readOnly={readOnly} />}
+        {sessionId && audio.error && <p role="alert" className="text-xs">{t(audio.error)}</p>}
       </div>
 
       {readingHistory && readingHistory.sessionId === sessionId && outcomeKey && outcomeKey !== readingHistory.outcomeKey &&
@@ -467,7 +484,7 @@ export default function StudioAgentPanel({
         <StudioVideoSchedule key={pending.request_id} scope={scope} pending={pending}
           label={pending.resumeConfirmed ? '继续原批次' : '核对分镜与费用'} />
       </div>}
-      {(tasks.length > 0 || looseBatches.length > 0 || loosePending) && (
+      {(tasks.length > 0 || looseBatches.length > 0 || looseAudio || loosePending) && (
         <details className="shrink-0 border-t border-canvas-border text-xs">
           <summary className="flex cursor-pointer select-none items-center gap-2 px-3.5 py-2 text-[11px] text-canvas-text-secondary hover:bg-canvas-hover/50">
             <ChevronDown size={12} className="shrink-0" />
@@ -481,12 +498,13 @@ export default function StudioAgentPanel({
                   </span>
                 </>
               )}
-              <span>{total ? `${showVideoLabel ? t('镜头视频') + ' ' : ''}${succeededTasksCount}/${total} ${t('已完成')}` : loosePending ? '待生成' : '批次记录'}</span>
+              <span>{total ? `${showVideoLabel ? t('镜头视频') + ' ' : ''}${succeededTasksCount}/${total} ${t('已完成')}` : loosePending ? '待生成' : looseAudio ? t('配音与配乐') : '批次记录'}</span>
             </span>
           </summary>
           <div className="ui-scroll max-h-36 space-y-1.5 overflow-y-auto px-3.5 pb-2.5">
             {loosePending && pendingCard}
             {looseBatches.map(batchCard)}
+            {looseAudio}
             {tasks.map(task => (
               <div
                 className="flex items-center gap-2 rounded-md border border-canvas-border bg-canvas-card/40 px-2.5 py-1.5 text-[11px]"

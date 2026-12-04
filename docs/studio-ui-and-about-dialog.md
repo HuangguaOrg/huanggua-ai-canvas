@@ -25,6 +25,10 @@
 
 ### 1.2 前端格式化与紧凑布局（`src/components/studio/`）
 
+同一轮从等待首个事件到显示工具步骤、思考摘要，复用一个过程入口。结束时自动收起，有正文的轮次继续显示正文。
+
+音频报价、成品与播放器留在发起制作的那一轮。新单写入原提问编号，旧单用原工具调用和回执编号匹配。历史分页尚未载入原消息或旧回执无法关联时，可在「制作任务」找到该会话的音频，加载原消息后可回到对话原位。
+
 涉及文件：
 - `src/components/studio/studioChatFormatter.ts`
 - `src/components/studio/StudioAgentPanel.tsx`
