@@ -1,7 +1,7 @@
 {
     "name": "huanggua-ai",
     "private": true,
-    "version": "0.11.37",
+    "version": "0.11.38",
     "type": "module",
     "scripts": {
         "postinstall": "node scripts/setup-hooks.js",
