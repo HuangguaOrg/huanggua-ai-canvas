@@ -47,12 +47,23 @@ export default function StudioReferenceVideo({ project, episode, onPlan, initial
   const artifacts = execution?.artifacts ?? [];
   const videoStates = new Map(execution?.tasks.filter(t => t.task_type === 'reference_video').map(t => [t.resource_id, productionStatusLabel(t)]));
   const media = artifacts.find(a => a.name === unit?.generated_assets?.video_clip);
+  const originalTask = execution?.tasks.find(t => t.task_type === 'reference_video' && t.resource_id === unit?.unit_id && t.status === 'failed');
+  const originalBatch = originalTask && execution?.videoBatches?.find(batch =>
+    batch.shots.some(shot => shot.taskId === originalTask.task_id && shot.status === 'recover'));
   const mentions = ['products', 'characters', 'scenes', 'props'].flatMap(category => Object.keys(assets.data?.project?.[category] ?? {}).map(name => ({ name, category })));
   const refresh = async () => { query.refresh(); await pollStudioExecutions(); };
   const perform = async (action: string, id?: string, data: Record<string, unknown> = {}) => {
     const result = await studioWorkspace<ProductionReply>(scope, action, { id, data });
     if (result.rejected || result.decision === 'blocked' || result.decision === 'confirmation_required' || (Array.isArray(result.enqueue_failures) && result.enqueue_failures.length > 0)) { setPreview(result.diagnostic ?? result); return false; }
     await refresh(); return true;
+  };
+  const recoverOriginal = async () => {
+    if (!originalTask || !originalBatch || busy) return;
+    setBusy(true); setError(''); setPreview(undefined);
+    try {
+      await perform('video_batch_recover', undefined, { request_id: originalBatch.requestId, task_id: originalTask.task_id });
+    } catch (e) { setError(workspaceError(e)); }
+    finally { setBusy(false); }
   };
   const removeUnitRef = async (relPath: string) => {
     if (!unit) return;
@@ -99,7 +110,7 @@ export default function StudioReferenceVideo({ project, episode, onPlan, initial
             </div>
           </div>}
         </section>
-        <section className="space-y-3 rounded-lg border border-canvas-border p-4"><h4 className="text-sm">单元成片预览</h4>{media?.url ? <video className="max-h-96 w-full rounded" src={media.url} controls preload="metadata" /> : <p className="py-12 text-center text-xs text-canvas-text-muted">暂无视频</p>}<div className="flex flex-wrap gap-2">{execution?.videoScheduling ? <StudioVideoSchedule key={unit.unit_id} scope={scope} label={media ? '重新生成视频' : '生成视频'}
+        <section className="space-y-3 rounded-lg border border-canvas-border p-4"><h4 className="text-sm">单元成片预览</h4>{media?.url ? <video className="max-h-96 w-full rounded" src={media.url} controls preload="metadata" /> : <p className="py-12 text-center text-xs text-canvas-text-muted">暂无视频</p>}<div className="flex flex-wrap gap-2">{originalBatch ? <button className="ui-btn ui-btn--primary ui-btn--sm" disabled={busy} onClick={() => void recoverOriginal()}>取回原视频</button> : execution?.videoScheduling ? <StudioVideoSchedule key={unit.unit_id} scope={scope} label={media ? '重新生成视频' : '生成视频'}
           ids={[unit.unit_id]} force={!!media} disabled={busy} onPlan={onPlan} onDone={query.refresh} /> : <button className="ui-btn ui-btn--primary ui-btn--sm" disabled={busy || unit.needs_replan || unit.pending_authoring || !unit.text.trim()} onClick={() => void preflight(false)}>{media ? '重新生成视频' : '生成视频'}</button>}<StudioUpload scope={scope} kind="reference_video" name={unit.unit_id} label="上传本地视频作为本单元成片" accept=".mp4,.mov,.m4v,.webm" onComplete={query.refresh} /><StudioVersions scope={scope} category="reference_videos" name={unit.unit_id} artifacts={artifacts} onChange={query.refresh} /></div></section></div>
         {!!offeredSeconds?.length && <p className="text-xs text-canvas-text-muted">模型时长档位：{offeredSeconds.join(' / ')} 秒</p>}
         {!!capability?.unavailable_references?.length && <p className="text-xs">待补参考图：{capability.unavailable_references.map(r => r.name).join('、')}</p>}{!!capability?.unregistered_references?.length && <p className="text-xs">待登记素材：{capability.unregistered_references.join('、')}</p>}{capability?.problem != null && <Feedback value={capability.problem} />}{!!capability?.problems?.length && <Feedback value={capability.problems} />}

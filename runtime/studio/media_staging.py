@@ -1043,12 +1043,15 @@ def wrap_task_executor(executor, account_scope=None):
             cause = exc
             while cause is not None and not isinstance(cause, ProjectFileBusy):
                 cause = cause.__cause__
-            if cause is not None and task.get('task_type') in ('video', 'reference_video'):
-                from video_batch_results import archived_after_save_error
-                saved = await asyncio.to_thread(archived_after_save_error, task,
-                                                kwargs.get('job_id') or task.get('provider_job_id'))
+            if task.get('task_type') in ('video', 'reference_video') and (cause is not None or isinstance(exc, OSError)):
+                from video_batch_results import archived_after_save_error, has_original_video_receipt
+                job_id = kwargs.get('job_id') or task.get('provider_job_id')
+                saved = await asyncio.to_thread(archived_after_save_error, task, job_id)
                 if saved:
                     return saved
+                if await has_original_video_receipt(task['task_id'], job_id):
+                    from lib.backends.http_status_errors import MediaRecoveryRequiredError
+                    raise MediaRecoveryRequiredError(detail='本机暂时无法保存视频，请检查存储空间和目录权限后取回原任务。') from exc
             raise
         finally:
             CURRENT_TASK.reset(token)

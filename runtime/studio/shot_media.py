@@ -136,6 +136,33 @@ class _Overlay(importlib.abc.MetaPathFinder, importlib.abc.Loader):
         self.sources = {}
         replacements = {name: [pair] for name, pair in OVERLAYS.items()}
         replacements.update({
+            'server.services.tasks.resume_executor': [
+                ('        generator = ctx.generator',
+                 '        from video_batch_results import saved_original_result\n'
+                 '        saved = await saved_original_result(ctx.generator, task, job_id)\n'
+                 '        if saved is not None:\n'
+                 '            return saved\n'
+                 '        generator = ctx.generator'),
+            ],
+            'lib.db.repositories.task_repo': [
+                ('        image_recovery = task is not None and task.media_type == "image" and has_submission',
+                 '        from video_batch_results import has_original_video_receipt, settled_video_call\n'
+                 '        original_video = (queue_video and task is not None and task.status == "failed"\n'
+                 '                          and await has_original_video_receipt(task_id, task.provider_job_id))\n'
+                 '        image_recovery = task is not None and task.media_type == "image" and has_submission'),
+                ('                not image_recovery\n                and (parsed is None',
+                 '                not image_recovery and not (original_video and parsed is None)\n                and (parsed is None'),
+                ('        if call_id is None:\n            raise ValueError(f"task has no settleable',
+                 '        settled = original_video and call_id is None and await settled_video_call(self.session, task_id) is not None\n'
+                 '        if call_id is None and not settled:\n            raise ValueError(f"task has no settleable'),
+                ('        if not image_recovery:\n            call_update', '        if not image_recovery and not settled:\n            call_update'),
+            ],
+            'lib.generation.media_generator': [
+                ('        if api_call_id is None and admission and (admission.required or admission.polling):',
+                 '        from video_batch_results import already_settled_video\n'
+                 '        if (api_call_id is None and admission and (admission.required or admission.polling)\n'
+                 '                and not await already_settled_video(self.ledger, task_id, job_id)):'),
+            ],
             'lib.backends.huanggua': [
                 ('self._base + "/v2/videos",', 'self._base + video_specs.video_collection(self.model, request.task_id),'),
                 ('base + "/v2/videos/" + quote(job_id, safe="")', 'base + video_specs.video_collection(self.model, request.task_id) + "/" + quote(job_id, safe="")'),
@@ -160,13 +187,15 @@ class _Overlay(importlib.abc.MetaPathFinder, importlib.abc.Loader):
                 raise ValueError('studio_invalid_engine')
             source = path.read_text(encoding='utf-8')
             future = 'from __future__ import annotations'
-            if source.count(future) != 1 or name in sys.modules:
+            needs_helpers = name in OVERLAYS or name in ('lib.backends.huanggua', 'lib.final_cut.basis', 'lib.generation.generation_queue')
+            if (needs_helpers and source.count(future) != 1) or name in sys.modules:
                 raise ValueError('studio_media_extension_incompatible')
             for old, new in pairs:
                 if source.count(old) != 1:
                     raise ValueError('studio_media_extension_incompatible')
                 source = source.replace(old, new)
-            source = source.replace(future, future + '\nfrom shot_media import shot_ratio\nimport video_specs')
+            if needs_helpers:
+                source = source.replace(future, future + '\nfrom shot_media import shot_ratio\nimport video_specs')
             self.sources[name] = (path, compile(source, str(path), 'exec'))
 
     def find_spec(self, fullname, path=None, target=None):

@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -18,6 +19,27 @@ from workspace_api import review_video_schedule
 
 
 class EstimateFlowTest(unittest.IsolatedAsyncioTestCase):
+    async def test_settled_video_can_only_resume_its_own_receipt(self):
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+        from lib.backends.providers import CallStatus
+        from video_batch_results import already_settled_video
+
+        db = create_async_engine('sqlite+aiosqlite://')
+        try:
+            async with db.begin() as session:
+                await session.exec_driver_sql('CREATE TABLE api_calls (id INTEGER, task_id TEXT, call_type TEXT, status TEXT)')
+                await session.exec_driver_sql('INSERT INTO api_calls VALUES (1, ?, ?, ?)', ('t', 'video', CallStatus.SUCCESS))
+            ledger = SimpleNamespace(_session_factory=async_sessionmaker(db))
+            receipt = {'path': '/v1/videos', 'response': {'id': 'original'}}
+            with patch('lib.backends.huanggua_submission.read_submission', return_value=receipt):
+                self.assertTrue(await already_settled_video(ledger, 't', 'original'))
+                self.assertFalse(await already_settled_video(ledger, 't', 'different'))
+                self.assertFalse(await already_settled_video(ledger, 'unrelated', 'original'))
+                receipt['terminal_provider_failure'] = True
+                self.assertFalse(await already_settled_video(ledger, 't', 'original'))
+        finally:
+            await db.dispose()
+
     def test_save_recovery_uses_only_original_order_and_verified_version(self):
         from lib.artifacts.version_manager import VersionManager, VersionSnapshotCorruptedError
         with tempfile.TemporaryDirectory() as td:
@@ -136,8 +158,8 @@ class EstimateFlowTest(unittest.IsolatedAsyncioTestCase):
             engine = create_async_engine('sqlite+aiosqlite://')
             try:
                 async with engine.begin() as db:
-                    await db.exec_driver_sql('CREATE TABLE tasks (task_id TEXT, project_name TEXT, user_id TEXT, resource_id TEXT, task_type TEXT, status TEXT, wait_reason TEXT, result_json TEXT, error_message TEXT)')
-                    await db.exec_driver_sql('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?)', ('t','serial',DEFAULT_USER_ID,'E1S13','video','succeeded',None,'{"version":1}',None))
+                    await db.exec_driver_sql('CREATE TABLE tasks (task_id TEXT, project_name TEXT, user_id TEXT, resource_id TEXT, task_type TEXT, status TEXT, wait_reason TEXT, result_json TEXT, error_message TEXT, provider_job_id TEXT)')
+                    await db.exec_driver_sql('INSERT INTO tasks (task_id,project_name,user_id,resource_id,task_type,status,wait_reason,result_json,error_message) VALUES (?,?,?,?,?,?,?,?,?)', ('t','serial',DEFAULT_USER_ID,'E1S13','video','succeeded',None,'{"version":1}',None))
                 saved = remember_batch({'origin':{'sessionId':'a'}, 'request_id':'r'}, {'task_ids_by_unit':{'E1S13':'t'},
                     'targets':[{'unit_id':'E1S13','status':'ready'}]})
                 binding = {'videoBatchHistory':{'acct':{'r':saved}}}
@@ -184,8 +206,8 @@ class EstimateFlowTest(unittest.IsolatedAsyncioTestCase):
         db_engine = create_async_engine('sqlite+aiosqlite://')
         try:
             async with db_engine.begin() as db:
-                await db.exec_driver_sql('CREATE TABLE tasks (task_id TEXT, project_name TEXT, user_id TEXT, resource_id TEXT, task_type TEXT, status TEXT, wait_reason TEXT, result_json TEXT, error_message TEXT)')
-                await db.exec_driver_sql('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?)',
+                await db.exec_driver_sql('CREATE TABLE tasks (task_id TEXT, project_name TEXT, user_id TEXT, resource_id TEXT, task_type TEXT, status TEXT, wait_reason TEXT, result_json TEXT, error_message TEXT, provider_job_id TEXT)')
+                await db.exec_driver_sql('INSERT INTO tasks (task_id,project_name,user_id,resource_id,task_type,status,wait_reason,result_json,error_message) VALUES (?,?,?,?,?,?,?,?,?)',
                     ('original-task','serial',DEFAULT_USER_ID,'E1S13','video','failed',None,None,'[artifact_download_failed]'))
             record = {'sessionId':'original-session', 'requestId':'batch-r', 'shots':[
                 {'id':'E1S13', 'taskId':'original-task', 'status':'ready'}]}
@@ -216,6 +238,16 @@ class EstimateFlowTest(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaisesRegex(ValueError, 'original_unavailable'):
                         await run()
                     self.assertEqual(len(sent), 1)
+                    async with db_engine.begin() as db:
+                        await db.exec_driver_sql("UPDATE tasks SET error_message='local write failed', wait_reason='accepted', provider_job_id='paid-1'")
+                    original = {'path':'/v1/videos', 'response':{'id':'paid-1'}}
+                    for journal, expected in ((original, 'recover'), ({**original, 'terminal_provider_failure':True}, 'failed'),
+                                              ({**original, 'response':{'id':'other'}}, 'failed')):
+                        with patch('lib.backends.huanggua_submission.read_submission', return_value=journal):
+                            cards = await batch_cards(state, 'owner', 'original-session', 'serial', Path(td), {}, VideoBatchChecks())
+                            shot = cards[0]['shots'][0]
+                            self.assertEqual(shot['status'], expected)
+                            self.assertNotEqual(shot.get('waitReason'), 'accepted')
         finally:
             await db_engine.dispose()
 

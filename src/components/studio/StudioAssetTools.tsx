@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { useAppStore } from '../../store/useAppStore';
 import type { StudioArtifact } from '../../types/studio';
 import { studioWorkspace, workspaceError, type StudioScope } from '../../services/studioWorkspaceService';
 import { pollStudioExecutions } from '../../services/studioExecutionService';
@@ -7,8 +8,44 @@ import Select from '../shared/Select';
 import StudioVersions from './StudioVersions';
 import StudioUpload from './StudioUpload';
 import { StudioArtifactGrid } from './StudioResults';
+import { Feedback } from './StudioProductionSetup';
 
-export default function StudioAssetTools({ scope, category, name, names, derivatives = {}, assetVideos = [], artifacts, refresh }: { scope: StudioScope; category: string; name: string; names: string[]; derivatives?: Record<string, { description?: string }>; assetVideos?: string[]; artifacts: StudioArtifact[]; refresh: () => void }) {
+function GenerateAssetImage({ scope, category, kind, name, derivative, hasImage }: {
+  scope: StudioScope; category: string; kind: string; name: string; derivative?: string; hasImage: boolean;
+}) {
+  const resource = derivative ? `${name}/${derivative}` : name;
+  const taskType = derivative ? 'character_derivative' : kind;
+  const tasks = useAppStore(s => s.studioExecutions[`${scope.projectId}/${scope.episodeId}`]?.tasks);
+  const active = tasks?.some(t => t.task_type === taskType && t.resource_id === resource && ['queued', 'running'].includes(t.status));
+  const lock = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [submitted, setSubmitted] = useState<string>();
+  const [error, setError] = useState<unknown>();
+  const generate = async () => {
+    if (lock.current || active) return;
+    lock.current = true; setBusy(true); setError(undefined); setSubmitted(undefined);
+    try {
+      const result = await studioWorkspace<{ task_id?: string; diagnostic?: unknown; rejected?: boolean }>(
+        scope, 'asset_generate', { category, id: name, data: derivative ? { derivative } : {} });
+      if (result.rejected || !result.task_id) {
+        setError(result.diagnostic ?? '未能提交资产图任务，请检查素材描述和图片模型。');
+        return;
+      }
+      setSubmitted(result.task_id);
+      await pollStudioExecutions();
+    } catch (e) { setError(workspaceError(e)); }
+    finally { lock.current = false; setBusy(false); }
+  };
+  return <>
+    <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={busy || active} onClick={() => void generate()}>
+      {active ? '正在生成资产图' : busy ? '正在提交' : hasImage ? '重新生成资产图' : '生成资产图'}
+    </button>
+    {submitted && !tasks?.some(t => t.task_id === submitted) && <span role="status" className="text-xs text-canvas-text-muted">已提交到制作任务</span>}
+    {error != null && <div role="alert"><Feedback value={error} /></div>}
+  </>;
+}
+
+export default function StudioAssetTools({ scope, category, name, names, hasImage, derivatives = {}, assetVideos = [], artifacts, refresh }: { scope: StudioScope; category: string; name: string; names: string[]; hasImage: boolean; derivatives?: Record<string, { description?: string }>; assetVideos?: string[]; artifacts: StudioArtifact[]; refresh: () => void }) {
   const [mode, setMode] = useState<'merge' | 'derivative' | null>(null);
   const [target, setTarget] = useState(''); const [asDerivative, setAsDerivative] = useState(false);
   const [preview, setPreview] = useState<{ references: number; episodes: Array<{ episode: number }> }>();
@@ -44,6 +81,7 @@ export default function StudioAssetTools({ scope, category, name, names, derivat
   const editDerivative = (key = '') => { setMode('derivative'); setEditing(key); setNewName(key); setDescription(derivatives[key]?.description ?? ''); setError(''); setRemove(false); };
   return <div className="space-y-2">
     <div className="flex flex-wrap gap-2">
+      <GenerateAssetImage scope={scope} category={category} kind={sheetKind} name={name} hasImage={hasImage} />
       <StudioUpload scope={scope} kind={sheetKind} name={name} label="上传本地资产图" accept=".png,.jpg,.jpeg,.webp" onComplete={refresh} />
       {category === 'characters' && <StudioUpload scope={scope} kind="character_ref" name={name} label="上传本地参考图" accept=".png,.jpg,.jpeg,.webp" onComplete={refresh} />}
       {category === 'products' && <StudioUpload scope={scope} kind="product_ref" name={name} label="上传商品参考图" accept=".png,.jpg,.jpeg,.webp" onComplete={refresh} />}
@@ -65,6 +103,7 @@ export default function StudioAssetTools({ scope, category, name, names, derivat
       return <div key={key} className="space-y-2 rounded border border-canvas-border p-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="flex-1 font-medium">{name} / {key}</span>
+          <GenerateAssetImage scope={scope} category={category} kind={sheetKind} name={name} derivative={key} hasImage={artifacts.some(a => a.name === derivSheet)} />
           <StudioUpload scope={scope} kind="character_derivative" name={name} derivative={key} label="上传形态图片" accept=".png,.jpg,.jpeg,.webp" onComplete={refresh} />
           <button type="button" className="ui-btn ui-btn--sm" onClick={() => editDerivative(key)}>编辑形态</button>
           <StudioVersions scope={scope} category="character-derivative" name={name} derivative={key} artifacts={artifacts} onChange={refresh} />

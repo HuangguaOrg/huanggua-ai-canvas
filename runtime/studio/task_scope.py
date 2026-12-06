@@ -164,6 +164,11 @@ async def current_video_tasks(name, selection, owner, files):
     display = {}
     for row in rows:
         status, reason = row['status'], row['wait_reason']
+        if status in ('failed', 'succeeded', 'cancelled'):
+            reason = None
+        elif reason == 'accepted':
+            from video_batch_results import delivery_wait_reason
+            reason = await asyncio.to_thread(delivery_wait_reason, row['task_id'], reason)
         if status == 'succeeded':
             clip = bound[row['resource_id']]
             try:
@@ -174,13 +179,17 @@ async def current_video_tasks(name, selection, owner, files):
             if digest and files.get(clip, {}).get('id') != digest:
                 status, reason = 'local_save_pending', 'local_save_pending'
             elif not clip:
-                status, reason = 'failed', 'check_original_order'
+                status, reason = 'reconcile', 'check_original_order'
         if status == 'failed':
             error = parse_failure(row['error_message'] or '')
             if error and error[0] == 'artifact_download_failed':
                 reason = 'awaiting_artifact' if row['provider_job_id'] else 'check_original_order'
             elif error and error[0] == 'media_recovery_required':
                 reason = 'check_original_order'
+            elif not error and row['provider_job_id']:
+                from video_batch_results import has_original_video_receipt
+                if await has_original_video_receipt(row['task_id'], row['provider_job_id']):
+                    reason = 'original_video_recoverable'
         item = {key: row[key] for key in ('task_id', 'resource_id', 'task_type')}
         # Expose only recognized display fields. Error details/credentials and receipts stay in the engine.
         cancellable = False

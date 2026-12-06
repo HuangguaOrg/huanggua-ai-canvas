@@ -51,6 +51,14 @@ export async function pollStudioExecutions(options?: { retryImports?: boolean; h
         const sessionAtStart = useAppStore.getState().studioExecutions[key]?.sessionId;
         const result = await studioRequest<StudioExecution>('poll', { projectId: project.id, episodeId: episode.id, historyLimit: useAppStore.getState().studioHistoryLimits?.[key] ?? 100 });
         if (!isCurrent()) return;
+        const previous = useAppStore.getState().studioExecutions[key];
+        if (previous?.sessionId !== sessionAtStart && previous?.sessionId !== result.sessionId) continue;
+        // A large import (or an expired artifact cursor) must not hide a newer task receipt.
+        if (previous && previous.sessionId === result.sessionId && (result.artifactCursor || result.artifacts.length)
+            && (JSON.stringify(previous.tasks) !== JSON.stringify(result.tasks)
+              || JSON.stringify(previous.videoBatches) !== JSON.stringify(result.videoBatches))) {
+          useAppStore.getState().updateStudioExecution(key, { ...previous, tasks: result.tasks, videoBatches: result.videoBatches });
+        }
         while (result.artifactCursor) {
           const page = await studioRequest<Pick<StudioExecution, 'artifacts' | 'artifactCursor'>>('poll', {
             projectId: project.id, episodeId: episode.id, artifactCursor: result.artifactCursor,

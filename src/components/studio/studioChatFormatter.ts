@@ -444,18 +444,27 @@ const productionStatusLabels: Record<string, string> = {
   waiting_dependency: '等待前镜尾帧', media_capacity_busy: '本机等待平台空位', waiting_price: '等待报价',
   confirmation_required: '待确认费用', check_original_order: '正在核对原单',
   accepted: '正在生成', awaiting_artifact: '已生成待取回', artifact_download_pending: '已生成待取回',
+  original_video_recoverable: '可取回原视频',
+  video_downloading: '已生成，正在下载', video_saving: '已下载，正在保存',
   local_save_pending: '已生成，待恢复到分镜',
   confirmation_renewed: '已确认，等待重新核价', refreshing_references: '正在重新暂存素材',
 };
 
 export function productionStatusLabel(task: StudioProductionTask): string {
+  if (task.status === 'reconcile') return t('需核对原单');
   if (task.status === 'cancelled' || task.status === 'succeeded') return t(productionStatusLabels[task.status]);
+  if (task.status === 'failed') {
+    if (task.wait_reason === 'check_original_order') return t('需核对原单');
+    if (task.wait_reason === 'awaiting_artifact' || task.wait_reason === 'original_video_recoverable') {
+      return t(productionStatusLabels[task.wait_reason]);
+    }
+    return t(productionStatusLabels.failed);
+  }
   const position = task.queue_position;
   if (task.wait_reason === 'accepted' && (task.status === 'queued' || task.status === 'running')
       && typeof position === 'number' && Number.isSafeInteger(position) && position > 0) {
     return t('平台排队中 · 第 {position} 位', { position });
   }
-  if (task.wait_reason === 'check_original_order' && task.status === 'failed') return t('需核对原单');
   if (task.wait_reason === 'confirmation_required' && task.video_budget?.code === 'media_budget_exceeded') return t('需提高本批上限');
   if (task.wait_reason === 'confirmation_required' && task.video_budget?.code === 'media_bounded_quote_required') return t('需授权此镜按实结算');
   return t((task.wait_reason && productionStatusLabels[task.wait_reason]) || productionStatusLabels[task.status] || task.status);

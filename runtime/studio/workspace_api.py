@@ -972,6 +972,14 @@ async def workspace(name, body, client, checked, service, read_binding, write_bi
         category = body.get('category')
         if category not in {'characters', 'scenes', 'props', 'products'}:
             raise ValueError('studio_invalid_request')
+        if action == 'asset_generate':
+            kind = {'characters': 'character', 'scenes': 'scene', 'props': 'prop', 'products': 'product'}[category]
+            path = f"{base}/generate/{kind}/{segment(body.get('id'))}"
+            if 'derivative' in data:
+                if category != 'characters':
+                    raise ValueError('studio_invalid_request')
+                path += '/derivatives/' + segment(data['derivative'])
+            return await diagnostic_request(client, 'POST', path, None)
         path = f'{base}/{category}'
         allowed = {'name', 'description', 'voice_style', 'brand', 'selling_points'}
         if action == 'asset_create':

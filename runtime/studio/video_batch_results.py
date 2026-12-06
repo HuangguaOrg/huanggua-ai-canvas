@@ -1,5 +1,6 @@
 """Project an original desktop video batch without consulting the newest attempt for a shot."""
 import asyncio
+import hashlib
 import json
 from collections import OrderedDict
 
@@ -8,6 +9,69 @@ FUNDING_CODES = {
     'insufficient_user_quota', 'insufficient_subscription_quota',
     'insufficient_token_quota', 'original_credential_unavailable',
 }
+
+
+def delivery_wait_reason(task_id, fallback):
+    """Read this attempt's delivery phase without scanning the user's other tasks."""
+    from lib.backends.huanggua_diagnostics import _directory
+    path = _directory() / (hashlib.sha256(task_id.encode()).hexdigest() + '.json')
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 8192:
+            return fallback
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if isinstance(data, dict) and data.get('task_id') == task_id:
+            return {'downloading': 'video_downloading', 'saving': 'video_saving'}.get(data.get('phase'), fallback)
+    except (ValueError, OSError, TypeError):
+        pass
+    return fallback
+
+
+def original_video_receipt(job_id, journal):
+    from lib.backends.huanggua_submission import RECEIPT_PREFIX
+    response = journal.get('response')
+    if (not isinstance(response, dict) or not isinstance(response.get('id'), str) or not response['id']
+            or journal.get('path') not in ('/v1/videos', '/v2/videos') or journal.get('dispatched') is False
+            or journal.get('terminal_provider_failure') or not job_id):
+        return False
+    if job_id.startswith(RECEIPT_PREFIX):
+        return job_id[len(RECEIPT_PREFIX):] == journal.get('key')
+    return job_id == response['id']
+
+
+async def has_original_video_receipt(task_id, job_id):
+    from lib.backends.huanggua_submission import read_submission
+    try:
+        journal = await asyncio.to_thread(read_submission, task_id)
+    except (ValueError, OSError):
+        return False
+    return original_video_receipt(job_id, journal or {})
+
+
+async def settled_video_call(session, task_id):
+    from lib.backends.providers import CallStatus
+    from lib.db.models.api_call import ApiCall
+    from sqlalchemy import select
+    query = select(ApiCall.id).where(ApiCall.task_id == task_id, ApiCall.call_type == 'video',
+                                     ApiCall.status == CallStatus.SUCCESS).limit(1)
+    return (await session.execute(query)).scalar_one_or_none()
+
+
+async def already_settled_video(ledger, task_id, job_id):
+    async with ledger._session_factory() as session:
+        settled = await settled_video_call(session, task_id)
+    return settled is not None and await has_original_video_receipt(task_id, job_id)
+
+
+async def saved_original_result(generator, task, job_id):
+    if not await already_settled_video(generator.ledger, task['task_id'], job_id):
+        return None
+    await generator.validate_video_submission_recovery(task['task_id'])
+    from lib.artifacts.version_manager import VersionSnapshotCorruptedError
+    try:
+        return await asyncio.to_thread(archived_after_save_error, task, job_id)
+    except (FileNotFoundError, VersionSnapshotCorruptedError):
+        # The remote original can still be downloaded when its local copy was lost.
+        return None
 
 
 def archived_after_save_error(task, job_id):
@@ -160,7 +224,7 @@ async def batch_cards(binding, owner, session_id, name, root, files, checks, *, 
             # Bound SQL parameters for large episode histories on SQLite.
             for offset in range(0, len(ids), 400):
                 stmt = select(Task.task_id, Task.resource_id, Task.task_type, Task.status, Task.wait_reason,
-                              Task.result_json, Task.error_message).where(Task.project_name == name,
+                              Task.result_json, Task.error_message, Task.provider_job_id).where(Task.project_name == name,
                               Task.user_id == DEFAULT_USER_ID, Task.task_id.in_(ids[offset:offset + 400]))
                 rows.update((r['task_id'], r) for r in (await db.execute(stmt)).mappings())
     versions = {}
@@ -169,8 +233,10 @@ async def batch_cards(binding, owner, session_id, name, root, files, checks, *, 
             task = rows.get(shot.get('taskId'))
             if task and task['resource_id'] == shot['id'] and task['task_type'] in ('video', 'reference_video'):
                 shot['status'] = task['status']
-                if task['wait_reason']:
+                if task['status'] in ('queued', 'running') and task['wait_reason']:
                     shot['waitReason'] = task['wait_reason']
+                    if shot['waitReason'] == 'accepted':
+                        shot['waitReason'] = await asyncio.to_thread(delivery_wait_reason, task['task_id'], 'accepted')
                 if task['status'] == 'succeeded':
                     data = json.loads(task['result_json'] or '{}') or {}
                     shot['version'] = data.get('version') if isinstance(data, dict) else None
@@ -184,7 +250,7 @@ async def batch_cards(binding, owner, session_id, name, root, files, checks, *, 
                     except (OSError, ValueError):
                         journal = {}
                     position = journal.get('queue_position')
-                    if journal.get('state') == 'accepted' and type(position) is int and position > 0:
+                    if shot.get('waitReason') == 'accepted' and journal.get('state') == 'accepted' and type(position) is int and position > 0:
                         shot['queuePosition'] = position
                     failure = parse_failure(task['error_message'])
                     funding = journal.get('video_funding_error')
@@ -192,13 +258,18 @@ async def batch_cards(binding, owner, session_id, name, root, files, checks, *, 
                         funding = funding.get('code')
                     if journal.get('dispatched') is False and isinstance(funding, str) and funding in FUNDING_CODES:
                         shot['code'] = funding
-                    elif failure and failure[0] in ('artifact_download_failed', 'media_recovery_required'):
+                    elif task['status'] == 'failed' and (
+                        (failure and failure[0] in ('artifact_download_failed', 'media_recovery_required'))
+                        or (not failure and original_video_receipt(task['provider_job_id'], journal))
+                    ) and not journal.get('terminal_provider_failure'):
                         shot.update(status='recover', waitReason='check_original_order')
                     elif failure and failure[0] == 'provider_rejected':
                         reason = summarize_provider_reason(failure[1].get('provider_reason'))
                         shot['reason'] = reason or '供应商拒绝了请求，未提供详细原因。'
                     elif failure and failure[0] == 'cascade_blocked_dependency':
                         shot['reason'] = '前置镜头失败，当前镜头未能继续。'
+                    elif task['status'] == 'failed' and journal.get('terminal_provider_failure'):
+                        shot['reason'] = '平台已确认原视频任务失败。'
             elif shot.get('taskId'):
                 shot.update(status='reconcile', waitReason='check_original_order')
             if shot.get('version') and shot.get('resourceType'):

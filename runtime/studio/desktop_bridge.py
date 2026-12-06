@@ -48,6 +48,8 @@ os.environ.update({
     "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
     "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
 })
+from shot_media import install_ratio_support, install_frame_ratios
+install_ratio_support(ROOT)
 # Project and rollback modules import the atomic writers by name.
 install_project_writes()
 import video_specs
@@ -55,11 +57,9 @@ import audio_workspace
 import video_admission
 from model_directory import image_directory
 from task_scope import can_cancel_video, current_video_tasks, episode_video_bindings, project_busy, resolve_targets, task_episodes, video_setting, enable_project_video_schedule, use_video_scheduler
-from shot_media import install_ratio_support, install_frame_ratios
 from media_staging import install_huanggua_staging, wrap_task_executor
 from owned_services import install_owned_services, upstream_route
 install_owned_services()
-install_ratio_support(ROOT)
 install_render_paths()
 install_download_paths()
 install_frame_ratios()
@@ -620,9 +620,9 @@ async def desktop_operation(operation: str, request: Request):
                     await connect_account()
                     await ensure_project(name, body)
                     return {"ok": True}
-                if body.get("action") in {"plan_generate", "prompts_generate", "timeline_render", "timeline_draft", 'queue_resend', 'queue_now', 'ad_generate', 'reference_generate', 'reference_batch', 'reference_precheck', 'reference_batch_preview', 'shot_precheck', 'shot_generate', 'shot_recover'}:
+                if body.get("action") in {"plan_generate", "prompts_generate", "timeline_render", "timeline_draft", 'queue_resend', 'queue_now', 'ad_generate', 'reference_generate', 'reference_batch', 'reference_precheck', 'reference_batch_preview', 'shot_precheck', 'shot_generate', 'shot_recover', 'asset_generate'}:
                     await connect_account()
-                    if body.get('action') in {'plan_generate', 'prompts_generate', 'ad_generate', 'reference_generate', 'reference_batch', 'reference_precheck', 'reference_batch_preview', 'shot_precheck', 'shot_generate'}:
+                    if body.get('action') in {'plan_generate', 'prompts_generate', 'ad_generate', 'reference_generate', 'reference_batch', 'reference_precheck', 'reference_batch_preview', 'shot_precheck', 'shot_generate', 'asset_generate'}:
                         await ensure_project(name, body)
                 async with local_client() as client:
                     result = await workspace(name, body, client, checked, get_assistant_service(),
@@ -954,8 +954,28 @@ async def ensure_project(name, body):
         raise ValueError('studio_invalid_request')
     shot = action in {'shot_precheck', 'shot_generate'}
     image_shot = shot and (body.get('data') or {}).get('kind') == 'image'
-    if image_directory_unavailable and (image_shot or (frozen and selection.get('image'))) and selection.get('image') not in image_display:
+    needs_image = image_shot or action == 'asset_generate'
+    if image_directory_unavailable and (needs_image or (frozen and selection.get('image'))) and selection.get('image') not in image_display:
         raise ValueError('studio_image_directory_unavailable')
+    if action == 'asset_generate':
+        # Assets already belong to a project. Only bind the image backend that the queue freezes.
+        image_id = available_model(selection.get('image'), models.get('image', []), image_display)
+        if not image_id or (selection.get('image') and selection['image'] != image_id):
+            raise ValueError('studio_model_unavailable')
+        from lib.infra.async_thread import run_sync_transaction
+        from lib.project.project_manager import get_project_manager
+        manager = get_project_manager()
+        ref = model_refs['image'][image_id]
+        fields = dict(default_image_backend=ref, image_provider_t2i=ref, image_provider_i2i=ref)
+        project = await asyncio.to_thread(manager.load_project, name)
+        if project.get('desktop_image_unavailable') or any(project.get(k) != ref for k in fields):
+            if project_busy(get_assistant_service(), name):
+                raise ValueError('studio_run_models_busy')
+            def bind_image(p):
+                p.update(fields)
+                p.pop('desktop_image_unavailable', None)
+            await run_sync_transaction(lambda: manager.update_project(name, bind_image))
+        return
     needs_video = (shot and not image_shot) or action in {
         'plan_generate', 'reference_precheck', 'reference_generate', 'reference_batch_preview', 'reference_batch',
         'video_schedule_preview', 'video_schedule_commit',

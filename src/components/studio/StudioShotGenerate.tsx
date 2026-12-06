@@ -36,7 +36,7 @@ export default function StudioShotGenerate({ scope, shotId, kind, formal, prompt
   const [precheck, setPrecheck] = useState<StudioStagingPrecheck | null>(null);
   const currentVideo = execution?.tasks.find(task => task.resource_id === shotId && task.task_type === 'video');
   const recovery = kind !== 'video' ? undefined : execution?.videoScheduling
-    ? (currentVideo && ['awaiting_artifact', 'artifact_download_pending'].includes(currentVideo.wait_reason ?? '') ? currentVideo.task_id : undefined) : settings.data?.recoverableVideoTask;
+    ? (currentVideo && ['original_video_recoverable', 'awaiting_artifact', 'artifact_download_pending'].includes(currentVideo.wait_reason ?? '') ? currentVideo.task_id : undefined) : settings.data?.recoverableVideoTask;
   const submittedTask = execution?.tasks.find(task => task.task_id === submitted);
   const active = (submitted && (!submittedTask || ['queued', 'running'].includes(submittedTask.status))) || execution?.tasks.some(task => task.resource_id === shotId && ['storyboard', 'video'].includes(task.task_type) && ['queued', 'running'].includes(task.status));
   const generating = (submitted && (!submittedTask || ['queued', 'running'].includes(submittedTask.status))) || execution?.tasks.some(task => task.resource_id === shotId && task.task_type === (kind === 'image' ? 'storyboard' : 'video') && ['queued', 'running'].includes(task.status));

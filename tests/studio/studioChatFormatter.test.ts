@@ -213,7 +213,9 @@ describe('分镜费用与制作进度', () => {
     expect(productionStatusLabel({ ...queued, status: 'succeeded' })).toBe('已完成');
     expect(productionStatusLabel({...original, status:'queued'})).toBe('正在核对原单');
     expect(productionStatusLabel({...original, status:'cancelled', wait_reason:'media_capacity_busy'})).toBe('已取消');
-    expect(productionStatusLabel({...original, wait_reason:'confirmation_required', video_budget:{code:'media_bounded_quote_required'}}))
+    expect(productionStatusLabel({...queued, status:'failed'})).toBe('失败');
+    expect(productionStatusLabel({...original, wait_reason:'original_video_recoverable'})).toBe('可取回原视频');
+    expect(productionStatusLabel({...original, status:'queued', wait_reason:'confirmation_required', video_budget:{code:'media_bounded_quote_required'}}))
       .toBe('需授权此镜按实结算');
   });
 

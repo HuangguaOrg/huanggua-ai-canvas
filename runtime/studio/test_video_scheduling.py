@@ -280,7 +280,7 @@ class ShotProgressTest(BridgeTest):
         script = json.loads(scripts[0].read_text())
         # Removing the selected file invalidates a previously successful binding immediately.
         (root / script['scenes'][0]['generated_assets']['video_clip']).unlink()
-        self.assertEqual(summary()[shots[0]], ('new-' + shots[0], 'failed'))
+        self.assertEqual(summary()[shots[0]], ('new-' + shots[0], 'reconcile'))
 
         # Both pending rows have receipt numbers. Only an explicit platform refusal is locally cancellable.
         with closing(sqlite3.connect(db)) as conn, conn:
