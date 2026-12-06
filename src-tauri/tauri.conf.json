@@ -7,7 +7,7 @@
     },
     "productName": "黄瓜 AI 画布",
     "mainBinaryName": "HuangGuaAI",
-    "version": "0.11.37",
+    "version": "0.11.38",
     "identifier": "com.huanggua.canvas",
     "plugins": {
         "shell": {
